@@ -238,20 +238,6 @@
   .btn-deny    { background: #2a0d0d; color: var(--danger);  border-color: var(--danger); }
   .btn-deny:hover    { background: var(--danger); color: #0d1117; }
 
-  /* decision history */
-  .decision-history-section {
-    border-top: 1px solid var(--border); flex-shrink: 0;
-    max-height: 140px; overflow-y: auto;
-  }
-  .decision-row {
-    display: flex; align-items: center; gap: 8px;
-    padding: 6px 14px; border-bottom: 1px solid #1c2128; font-size: 11px;
-  }
-  .dec-icon { font-size: 12px; }
-  .dec-label { flex: 1; color: var(--muted); }
-  .dec-label strong { color: var(--text); }
-  .dec-ts { font-size: 9px; color: var(--muted); font-family: monospace; }
-
   /* ── CENTER ── */
   .center-panel {
     border-right: 1px solid var(--border);
@@ -451,10 +437,6 @@
         Awaiting incoming call…<br><br>
         Proposed AI actions will appear here for dispatcher approval.
       </div>
-    </div>
-    <div class="decision-history-section" id="decision-history-section" style="display:none;">
-      <div class="panel-header" style="border-bottom:none;">Decisions</div>
-      <div id="decision-history"></div>
     </div>
   </div>
 

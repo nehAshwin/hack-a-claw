@@ -425,18 +425,7 @@ function resolveAction(aid, approved, auto = false) {
   pendingActions = Math.max(0, pendingActions - 1);
   updatePendingCount();
 
-  // Add to decision history
-  const histSection = document.getElementById('decision-history-section');
-  histSection.style.display = '';
-  const hist = document.getElementById('decision-history');
-  const row = document.createElement('div');
-  row.className = 'decision-row';
   const typeLbl = card.querySelector('.action-type-label')?.textContent || '';
-  row.innerHTML = `
-    <span class="dec-icon">${approved ? '✓' : '✗'}</span>
-    <span class="dec-label"><strong>${esc(typeLbl)}</strong> — ${approved ? 'approved' : 'denied'}</span>
-    <span class="dec-ts">${nowTs()}</span>`;
-  hist.prepend(row);
 
   if (approved && card._onApprove) card._onApprove();
   if (!approved && card._onDeny) card._onDeny();
@@ -988,8 +977,6 @@ function resetUI() {
   // Reset panels
   document.getElementById('action-queue').innerHTML =
     '<div id="action-queue-empty">Awaiting incoming call…<br><br>Proposed AI actions will appear here for dispatcher approval.</div>';
-  document.getElementById('decision-history-section').style.display = 'none';
-  document.getElementById('decision-history').innerHTML = '';
   document.getElementById('transcript-feed').innerHTML =
     '<div id="transcript-empty">Call transcription will appear here once a call is active.</div>';
   document.getElementById('report-body').innerHTML =
