@@ -1,8 +1,23 @@
-# Dispatch (Hack-a-Claw)
+# DispatchAI (Hack-a-Claw)
 
-**Dispatch** is a hackathon-style demo of a **real-time 911 dispatch assistant**: live transcription feeds a multi-agent pipeline that **triages**, **extracts location**, **proposes dispatch**, **writes an incident report**, and **escalates** when policy requires human approval. The UI is an operator dashboard with transcripts, approvals, stats, and a 2.5D dispatch map.
+**DispatchAI** is a hackathon-style demo of a **real-time 911 dispatch assistant**: live transcription feeds a multi-agent pipeline that **triages**, **extracts location**, **proposes dispatch**, **writes an incident report**, and **escalates** when policy requires human approval. The UI is an operator dashboard with transcripts, approvals, stats, and a 2.5D dispatch map.
 
 > **Important:** This is a **research / demo project**, not certified emergency software. Do not use it for real emergency response.
+
+---
+
+## ASUS Spark & NVIDIA models — why this stack amplifies the demo
+
+This project was built to shine on **ASUS Ascent GX10 / DGX Spark–class hardware**: a compact edge AI workstation that can host **FastAPI**, the **multi-agent orchestrator**, and **local inference** together without sending emergency-style payloads to the cloud.
+
+| Piece | How we use it |
+|-------|----------------|
+| **ASUS Spark** | Runs **`npm run server`** / `scripts/spark-server.sh` — the live backend (`uvicorn`), all asyncio agents, SQLite unit data, and WebSocket fan-out. Large unified memory on Grace Blackwell–based systems lets **several Nemotron-sized models** stay resident while transcripts stream and multiple agents wake up per incident. |
+| **NVIDIA Nemotron (Nano vs Super)** | **`nim_client.py`** routes **nano** calls to lightweight agents (transcription shaping, triage, location, scribe) and **super** calls to heavier reasoning (**dispatch** tool loops, **supervisor** escalation). That split mirrors NVIDIA’s playbook: fast throughput where latency matters, stronger models where decisions are riskiest. |
+| **OpenAI-compatible endpoints** | Spark commonly runs **Ollama** (`localhost:11434`) or **NVIDIA NIM** containers with Nemotron checkpoints — same HTTP surface the client already speaks. Flip **`NIM_STUB_MODE=false`** and tune **`NIM_*_URL`** / **`NIM_*_MODEL`** to go from demo stubs to **real GPU inference on-box**. |
+| **Optional NVIDIA cloud / speech** | With **`NVIDIA_API_KEY`**, the same client can target **NVIDIA integrate API** endpoints when you want hosted inference instead of local pulls. **`/asr/chunk`** and **`/tts/speak`** can lean on **Parakeet / Riva-style** NVIDIA speech stacks when configured — useful when Spark hosts the API but speech runs through NVIDIA-hosted ASR/TTS. |
+
+Together, Spark + Nemotron turns DispatchAI from a **UI mock** into a **credible local copilot**: responsive agent turns while the GPU serves concurrent workloads, policy-driven guardrails still enforced in Python, and a demo narrative (“sensitive call context stays on our edge box”) that aligns with **`nemoclaw_policy.yaml`**.
 
 ---
 
