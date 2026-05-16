@@ -9,10 +9,11 @@ websockets==13.1
 # ── NIM Inference Client ──────────────────────────────────────────────────────
 httpx==0.27.2
 
-# ── Audio (call simulator + transcription) ────────────────────────────────────
+# ── Audio (live mic transcription) ───────────────────────────────────────────
 soundfile==0.12.1
 numpy==1.26.4
-openai-whisper                # ASR: transcribe audio files → text chunks
+sounddevice                   # mic capture (needs: sudo apt install portaudio19-dev)
+nvidia-riva-client            # NVIDIA hosted Parakeet ASR via gRPC
 
 # ── Data / Storage ────────────────────────────────────────────────────────────
 aiosqlite==0.20.0         # async SQLite for agents
