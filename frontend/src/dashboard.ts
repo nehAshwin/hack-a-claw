@@ -3,6 +3,15 @@
 // DispatchAI Frontend — Single Call View
 // ─────────────────────────────────────────────────────────────────────────────
 
+import {
+  supabase,
+  createIncident,
+  updateIncident,
+  createIncidentEvent,
+  createTranscript,
+  createOrUpdateProfile,
+} from './supabase';
+
 interface ActionCardEl extends HTMLDivElement {
   _onApprove?: () => void;
   _onDeny?: () => void;
@@ -21,6 +30,102 @@ function nowTs() {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
+function htmlToPlainText(input) {
+  return String(input).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+async function ensureProfile() {
+  if (currentProfileId) return;
+  const { data, error } = await supabase.auth.getUser();
+  if (error) {
+    console.warn('[Supabase] getUser failed', error.message);
+    return;
+  }
+  const user = data?.user;
+  if (!user?.id) return;
+
+  currentProfileId = user.id;
+  await createOrUpdateProfile({
+    id: currentProfileId,
+    full_name: user.user_metadata?.full_name || user.email || 'Dispatcher',
+    role: 'dispatcher',
+    team: 'Central',
+    metadata: {
+      browser_agent: navigator.userAgent,
+    },
+  });
+}
+
+async function initIncidentRecord() {
+  await ensureProfile();
+  if (currentIncidentId || !report.incidentNum) return;
+
+  const incident = await createIncident({
+    incident_number: report.incidentNum,
+    status: 'ACTIVE',
+    call_start: new Date().toISOString(),
+    emergency_type: report.type || 'Unknown',
+    severity: report.priority || null,
+    location: report.location || '',
+    caller_description: report.caller || '',
+    persons_involved: report.suspects.length || null,
+    units_dispatched: report.units,
+    created_by: currentProfileId || null,
+    report: {
+      incidentNum: report.incidentNum,
+      timeReceived: report.timeReceived,
+      type: report.type,
+      location: report.location,
+      priority: report.priority,
+      caller: report.caller,
+      suspects: report.suspects,
+      narrative: report.narrative,
+    },
+  });
+
+  if (incident?.id) {
+    currentIncidentId = incident.id;
+  }
+}
+
+async function finalizeIncidentRecord() {
+  if (!currentIncidentId) return;
+
+  await updateIncident(currentIncidentId, {
+    status: 'RESOLVED',
+    call_end: new Date().toISOString(),
+    units_dispatched: report.units,
+    report: {
+      ...report,
+      completed_at: new Date().toISOString(),
+    },
+  });
+}
+
+async function saveIncidentEvent(phase, html) {
+  if (!currentIncidentId) return;
+  await createIncidentEvent({
+    incident_id: currentIncidentId,
+    source: phase,
+    event_type: phase,
+    message: htmlToPlainText(html),
+    details: { html },
+    user_id: currentProfileId || null,
+  });
+}
+
+async function saveTranscriptRow(speaker, text) {
+  if (!currentIncidentId) return;
+  await createTranscript({
+    incident_id: currentIncidentId,
+    timestamp: new Date().toISOString(),
+    speaker,
+    text,
+    confidence: null,
+    metadata: { demo: true },
+  });
+}
+
 function esc(s) {
   if (!s) return '';
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -37,6 +142,8 @@ let scenarioTimers = [];
 let actionIdCounter = 0;
 let pendingActions = 0;
 let unitCount = 0;
+let currentIncidentId = '';
+let currentProfileId = '';
 
 // Narrative typing
 let narrativeTarget = '';
@@ -151,6 +258,9 @@ function addEvent(phase, html) {
     <span class="event-desc">${html}</span>`;
   row.style.background = '#0d1f30';
   feed.insertBefore(row, feed.firstChild);
+  saveIncidentEvent(phase, html).catch((error) =>
+    console.warn('[Supabase] saveEvent failed', error),
+  );
   setTimeout(() => {
     row.style.transition = 'background 1.4s';
     row.style.background = '';
@@ -182,6 +292,9 @@ function addTranscript(speaker, text) {
     </div>`;
   feed.appendChild(line);
   feed.scrollTop = feed.scrollHeight;
+  saveTranscriptRow(speaker, text).catch((error) =>
+    console.warn('[Supabase] saveTranscript failed', error),
+  );
 }
 
 function addAiNote(text) {
@@ -542,7 +655,7 @@ function S(ms, fn) {
   scenarioTimers.push(setTimeout(fn, ms));
 }
 
-function runScenario() {
+async function runScenario() {
   const INC = 'INC-2847';
   const LOC = '1425 Oak Street';
   const TYPE = 'Armed Robbery';
@@ -559,6 +672,7 @@ function runScenario() {
     (report.narrative = '');
 
   setStats({ incident: INC });
+  await initIncidentRecord();
 
   // Update header badge (if present)
   const callIdBadge = document.getElementById('call-id-badge');
@@ -917,6 +1031,9 @@ function runScenario() {
       'close',
       '<span class="ok">✓ Call closed</span> — incident active · units on scene · report filed',
     );
+    finalizeIncidentRecord().catch((error) =>
+      console.warn('[Supabase] finalizeIncident failed', error),
+    );
     showToast('success', '✓ Call Complete', 'Incident active — units managing scene');
 
     const nextBtn = document.getElementById('next-btn');
@@ -941,6 +1058,7 @@ function resetUI() {
     (callStartTime = null),
     (pendingActions = 0),
     (unitCount = 0),
+    (currentIncidentId = ''),
     (actionIdCounter = 0),
     (narrativeTyping = false),
     (narrativeTarget = ''),
@@ -1057,5 +1175,7 @@ export function initDashboard(): void {
 
 export function restartScenario(): void {
   resetUI();
-  setTimeout(runScenario, 300);
+  setTimeout(() => {
+    void runScenario();
+  }, 300);
 }
