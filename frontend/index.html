@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DispatchAI</title>
+</head>
+<body>
+
+<!-- ── HEADER ─────────────────────────────────────────────── -->
+<header>
+  <div class="header-left">
+    <h1><span>DispatchAI</span></h1>
+    <div class="call-duration inactive" id="call-duration">00:00</div>
+  </div>
+  <div class="header-right">
+    <button class="header-btn next" id="next-btn" type="button">▶ Next Call</button>
+    <button class="header-btn" id="restart-btn" type="button">↺ Restart Demo</button>
+  </div>
+</header>
+
+
+<!-- ── STATS BAR ─────────────────────────────────────────── -->
+<div class="stats-bar">
+  <div class="stat-card">
+    <div class="stat-label">Incident</div>
+    <div class="stat-value purple" id="s-incident">—</div>
+    <div class="stat-sub">call number</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Priority</div>
+    <div class="stat-value" id="s-priority">—</div>
+    <div class="stat-sub" id="s-priority-sub">awaiting triage</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Type</div>
+    <div class="stat-value" id="s-type" style="font-size:12px;">—</div>
+    <div class="stat-sub">incident category</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Location</div>
+    <div class="stat-value blue" id="s-location" style="font-size:11px;line-height:1.3;">—</div>
+    <div class="stat-sub">address</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Units</div>
+    <div class="stat-value green" id="s-units">0</div>
+    <div class="stat-sub" id="s-units-sub">responding</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">AI Phase</div>
+    <div class="stat-value" id="s-phase">—</div>
+    <div class="stat-sub">current pipeline step</div>
+  </div>
+</div>
+
+<!-- ── MAIN ──────────────────────────────────────────────── -->
+<div class="main">
+
+  <!-- LEFT: Action Approval Queue -->
+  <div class="left-panel">
+    <div class="panel-header">
+      <span>Action Approval Queue</span>
+      <span id="pending-count" style="font-size:9px;color:var(--warning);"></span>
+    </div>
+    <div id="action-queue">
+      <div id="action-queue-empty">
+        Awaiting incoming call…<br><br>
+        Proposed AI actions will appear here for dispatcher approval.
+      </div>
+    </div>
+  </div>
+
+  <!-- CENTER: Transcription + Incident Report -->
+  <div class="center-panel">
+
+    <!-- Top: Live Call Transcription -->
+    <div class="transcript-panel">
+      <div class="panel-header">
+        <span>Live Call Transcription</span>
+        <div class="rec-live off" id="rec-label">
+          <span class="rec-dot off" id="rec-dot2"></span> STANDBY
+        </div>
+      </div>
+      <div id="transcript-feed">
+        <div id="transcript-empty">Call transcription will appear here once a call is active.</div>
+      </div>
+    </div>
+
+    <!-- Bottom: AI Incident Report -->
+    <div class="report-panel collapsible-panel" id="report-panel">
+      <div class="panel-header">
+        <span>AI-Generated Incident Report</span>
+        <div class="panel-header-actions">
+          <span id="rpt-status" style="font-size:9px;color:var(--muted);">WAITING</span>
+          <button type="button" class="panel-toggle" aria-expanded="true" aria-controls="report-panel-body" title="Collapse panel">▾</button>
+        </div>
+      </div>
+      <div class="panel-body" id="report-panel-body">
+        <div id="report-body">
+          <div class="rpt-empty">Report will populate as the call progresses…</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- RIGHT: Agent Event Feed -->
+  <div class="right-panel collapsible-panel" id="event-panel">
+    <div class="panel-header">
+      <span class="panel-title">Agent Event Feed</span>
+      <button type="button" class="panel-toggle" aria-expanded="true" aria-controls="event-panel-body" title="Collapse panel">▾</button>
+    </div>
+    <div class="panel-body" id="event-panel-body">
+      <div id="event-feed">
+        <div id="event-empty">Waiting for call…</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
