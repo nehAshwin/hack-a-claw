@@ -50,7 +50,8 @@ class TranscriptionAgent:
         self.bus = bus
         self.incident_id = incident_id
         self._chunk_counter = 0
-        self._last_chunk_time = time.time()
+        self._last_chunk_time: float | None = None
+        self._silent_alert_sent = False
         self._running = False
 
     async def run(self) -> None:
@@ -63,12 +64,16 @@ class TranscriptionAgent:
             try:
                 raw_msg = await asyncio.wait_for(raw_q.get(), timeout=1.0)
             except asyncio.TimeoutError:
-                # Check for silence (> 10s without input → supervisor alert)
-                if time.time() - self._last_chunk_time > 10:
+                # Silence alert only after at least one chunk (avoid spam before mic feeds)
+                if self._last_chunk_time is None:
+                    continue
+                silence = time.time() - self._last_chunk_time
+                if silence > 10 and not self._silent_alert_sent:
+                    self._silent_alert_sent = True
                     await self.bus.publish("supervisor.alert", {
                         "incident_id": self.incident_id,
                         "trigger": "silent_call",
-                        "silence_seconds": round(time.time() - self._last_chunk_time, 1),
+                        "silence_seconds": round(silence, 1),
                     })
                 continue
 
@@ -88,6 +93,7 @@ class TranscriptionAgent:
                 continue
 
             self._last_chunk_time = time.time()
+            self._silent_alert_sent = False
             self._chunk_counter += 1
             chunk = await self._process(raw_text)
             if chunk:

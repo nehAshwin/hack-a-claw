@@ -45,6 +45,14 @@
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.2} }
 
   .header-right { display: flex; align-items: center; gap: 10px; }
+  .conn-status {
+    font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
+    padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border);
+  }
+  .conn-status.connected { color: var(--success); border-color: var(--success); background: #0d2a0d; }
+  .conn-status.disconnected { color: var(--muted); }
+  .conn-status.error { color: var(--danger); border-color: var(--danger); }
+  .header-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .call-id-badge {
     font-size: 11px; padding: 3px 10px; border-radius: 12px; font-family: monospace;
     background: #1c1a2a; color: #a371f7; border: 1px solid #a371f7; font-weight: 700;
@@ -64,8 +72,10 @@
     cursor: pointer; transition: all 0.2s; letter-spacing: .3px;
   }
   .header-btn:hover { color: var(--text); border-color: #58a6ff; background: #0d1f33; }
-  .header-btn.next { border-color: var(--success); color: var(--success); background: #0d2a0d; display: none; }
-  .header-btn.next:hover { background: var(--success); color: #0d1117; }
+  .header-btn.start { border-color: var(--success); color: var(--success); background: #0d2a0d; }
+  .header-btn.start:hover:not(:disabled) { background: var(--success); color: #0d1117; }
+  .header-btn.stop { border-color: var(--danger); color: var(--danger); background: #2a0d0d; }
+  .header-btn.stop:hover:not(:disabled) { background: var(--danger); color: #0d1117; }
 
   /* ── Stats bar ── */
   .stats-bar {

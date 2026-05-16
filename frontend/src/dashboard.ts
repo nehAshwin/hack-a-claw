@@ -1,4 +1,6 @@
-// @ts-nocheck — ported from frontend.js; types tightened incrementally
+// @ts-nocheck — ported from frontend.js; live mode wired via WebSocket
+import { endCall, startCall } from './api';
+import { isBrowserMicSupported, startBrowserMic, stopBrowserMic } from './micFeed';
 // ─────────────────────────────────────────────────────────────────────────────
 // DispatchAI Frontend — Single Call View
 // ─────────────────────────────────────────────────────────────────────────────
@@ -33,10 +35,14 @@ function esc(s) {
 let callActive = false;
 let callStartTime = null;
 let durationInterval = null;
-let scenarioTimers = [];
+let actionTimers: ReturnType<typeof setTimeout>[] = [];
 let actionIdCounter = 0;
 let pendingActions = 0;
 let unitCount = 0;
+
+let backendAvailable = false;
+let activeIncidentId: string | null = null;
+const seenEscalations = new Set<string>();
 
 // Narrative typing
 let narrativeTarget = '';
@@ -410,7 +416,7 @@ function proposeAction({
       if (onApprove) onApprove();
     }
   }, autoDelay);
-  scenarioTimers.push(timer);
+  actionTimers.push(timer);
 
   // Store callbacks on card element
   card._onApprove = onApprove;
@@ -507,9 +513,7 @@ function startTimer() {
   const dot2 = document.getElementById('rec-dot2');
   const label = document.getElementById('rec-label');
   const dur = document.getElementById('call-duration');
-  if (dot2) dot2.classList.remove('off');
-  label.className = 'rec-live';
-  label.innerHTML = '<span class="rec-dot" id="rec-dot2"></span> LIVE';
+  setRecLabel('live', 'LIVE');
   dur.classList.remove('inactive');
   durationInterval = setInterval(() => {
     const s = Math.floor((Date.now() - callStartTime) / 1000);
@@ -519,11 +523,16 @@ function startTimer() {
 
 function stopTimer() {
   clearInterval(durationInterval);
+  setRecLabel('off', 'ENDED');
+}
+
+function setRecLabel(mode: 'live' | 'mic' | 'off' | 'standby', text: string) {
   const label = document.getElementById('rec-label');
-  if (label) {
-    label.className = 'rec-live off';
-    label.innerHTML = '<span class="rec-dot off" id="rec-dot2"></span> ENDED';
-  }
+  if (!label) return;
+  const off = mode === 'off' || mode === 'standby';
+  label.className = off ? 'rec-live off' : 'rec-live';
+  const dotClass = off ? 'rec-dot off' : 'rec-dot';
+  label.innerHTML = `<span class="${dotClass}" id="rec-dot2"></span> ${esc(text)}`;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -535,405 +544,13 @@ function showToast(type, title, body) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// DEMO SCENARIO EXECUTION
-// ═════════════════════════════════════════════════════════════════════════════
-
-function S(ms, fn) {
-  scenarioTimers.push(setTimeout(fn, ms));
-}
-
-function runScenario() {
-  const INC = 'INC-2847';
-  const LOC = '1425 Oak Street';
-  const TYPE = 'Armed Robbery';
-
-  // Init report skeleton
-  (report.incidentNum = INC),
-    (report.timeReceived = nowTs()),
-    (report.type = ''),
-    (report.location = ''),
-    (report.priority = ''),
-    (report.caller = ''),
-    (report.units = []),
-    (report.suspects = []),
-    (report.narrative = '');
-
-  setStats({ incident: INC });
-
-  // Update header badge (if present)
-  const callIdBadge = document.getElementById('call-id-badge');
-  if (callIdBadge) callIdBadge.textContent = INC;
-
-  // ── t=0: System online
-  addEvent('system', '<span class="ok">◈ DispatchAI online</span> — monitoring 911 line');
-  setPhase('intake');
-
-  // ── t=0.8s: Call comes in
-  S(800, () => {
-    startTimer();
-    showToast('err', '🚨 Incoming 911 Call', 'Anonymous caller — cell 555-0147');
-    addEvent(
-      'intake',
-      '<span class="err">▶ 911 call received</span> — cell 555-0147 · AI intake initiated',
-    );
-  });
-
-  // ── t=1.5s: Dispatcher picks up
-  S(1500, () => {
-    addTranscript('dispatch', '911, what is your emergency?');
-  });
-
-  // ── t=3.5s: Caller reports robbery
-  S(3500, () => {
-    addTranscript(
-      'caller',
-      "Yes — there's an armed robbery happening right now at Oak Street Pharmacy, 1425 Oak Street. Please hurry!",
-    );
-    addEvent('intake', `<span class="info">Location extracted</span>: ${LOC} — Oak Street Pharmacy`);
-    renderReport();
-  });
-
-  // ── t=5s: AI extracts location, begins triage
-  S(5000, () => {
-    setPhase('triage');
-    addAiNote('Location confirmed: 1425 Oak Street · initiating triage…');
-    addEvent(
-      'triage',
-      '<span class="warn">AI triage initiated</span> — analyzing call urgency indicators',
-    );
-    setReportField('location', '1425 Oak Street — Oak Street Pharmacy');
-    setReportField('type', TYPE);
-    setStats({ type: TYPE, location: '1425 Oak St' });
-    document.getElementById('rpt-status').textContent = 'IN PROGRESS';
-  });
-
-  // ── t=6s: Dispatcher asks about suspects
-  S(6000, () => {
-    addTranscript('dispatch', 'Are the suspects still inside the building?');
-  });
-
-  // ── t=8s: Caller confirms
-  S(8000, () => {
-    addTranscript('caller', 'Yes! Two of them — at least one has a gun. They\'re behind the counter with the staff.');
-    addAiNote('Armed threat confirmed — elevating to Priority 1');
-  });
-
-  // ── t=9.5s: Priority determined
-  S(9500, () => {
-    setPhase('triage');
-    addEvent(
-      'triage',
-      '<span class="err">P1 — IMMEDIATE</span> · armed threat confirmed · civilians at risk',
-    );
-    setReportField('priority', 'P1 — IMMEDIATE RESPONSE', 'red');
-    setStats({ priority: 'P1', priorityClass: 'red' });
-    const prioBadge = document.getElementById('priority-badge');
-    if (prioBadge) {
-      prioBadge.className = 'priority-badge show';
-      prioBadge.textContent = 'P1 — CRITICAL';
-    }
-  });
-
-  // ── t=10.5s: Ask about people inside
-  S(10500, () => {
-    addTranscript('dispatch', 'How many people are inside? Staff and customers?');
-  });
-
-  // ── t=12.5s: Caller answers
-  S(12500, () => {
-    addTranscript(
-      'caller',
-      'I can see through the window — four, maybe five people. Two staff behind the counter, a few customers against the wall.',
-    );
-    addEvent(
-      'intake',
-      '<span class="info">Civilian count</span>: ~4–5 persons inside · caller is safe, external vantage',
-    );
-    setReportField('caller', 'Anonymous · cell 555-0147 · external observer');
-  });
-
-  // ── t=13.5s: Move to assign phase, propose first action
-  S(13500, () => {
-    setPhase('assign');
-    addEvent(
-      'assign',
-      '<span class="purple">Unit analysis</span>: ALPHA-2 identified — closest armed unit · 2.1 mi · ETA 4 min',
-    );
-    proposeAction({
-      type: 'DISPATCH UNIT',
-      label: 'ALPHA-2 → 1425 Oak Street',
-      details: {
-        Unit: { val: 'ALPHA-2', cls: 'blue' },
-        Location: { val: '1425 Oak Street', cls: '' },
-        Distance: { val: '2.1 mi', cls: '' },
-        ETA: { val: '~4 min', cls: 'green' },
-        Confidence: { val: '96%', cls: 'green' },
-      },
-      reason:
-        'Closest available armed unit. Recommended for P1 immediate response per protocol 7-A.',
-      autoDelay: 9000,
-      onApprove: () => {
-        addUnit('ALPHA-2', 'Dispatched · ETA 4 min', 'yellow');
-        setStats({ units: 1, unitsLabel: 'en route' });
-        S(0, () => {
-          setPhase('dispatch');
-          addEvent(
-            'dispatch',
-            '<span class="ok">✓ ALPHA-2 dispatched</span> → 1425 Oak Street · radio open channel 4',
-          );
-          showToast('info', '📡 ALPHA-2 Dispatched', '1425 Oak St · ETA 4 min');
-        });
-        S(1500, () => {
-          setPhase('enroute');
-          addEvent(
-            'enroute',
-            '<span class="info">ALPHA-2 en route</span> — confirmed departure · ETA 4 min',
-          );
-          updateUnit('ALPHA-2', 'En Route · ETA 4 min', 'blue');
-        });
-        triggerBackupProposal();
-      },
-      onDeny: () => {
-        addEvent(
-          'assign',
-          '<span class="warn">ALPHA-2 dispatch denied</span> — re-running unit selection…',
-        );
-        S(1500, () => {
-          addEvent(
-            'assign',
-            '<span class="purple">Re-assigned</span>: BRAVO-1 selected as alternative · 3.4 mi · ETA 6 min',
-          );
-          addUnit('BRAVO-1', 'En Route · ETA 6 min', 'blue');
-          setStats({ units: 1, unitsLabel: 'en route' });
-        });
-        triggerBackupProposal();
-      },
-    });
-  });
-
-  // ── Backup unit proposal (triggered after first dispatch)
-  function triggerBackupProposal() {
-    S(6000, () => {
-      setPhase('assign');
-      addEvent(
-        'assign',
-        '<span class="purple">Backup analysis</span>: BRAVO-3 available · high-risk call — backup recommended',
-      );
-      proposeAction({
-        type: 'REQUEST BACKUP',
-        label: 'BRAVO-3 as secondary unit',
-        details: {
-          Unit: { val: 'BRAVO-3', cls: 'blue' },
-          Location: { val: '1425 Oak Street', cls: '' },
-          Distance: { val: '3.8 mi', cls: '' },
-          ETA: { val: '~7 min', cls: 'yellow' },
-          Reason: { val: 'Armed P1 support', cls: '' },
-        },
-        reason:
-          'Armed robbery with multiple suspects. Protocol recommends 2-unit minimum for P1 armed incidents.',
-        autoDelay: 10000,
-        onApprove: () => {
-          addUnit('BRAVO-3', 'En Route · ETA 7 min', 'blue');
-          setStats({ units: 2, unitsLabel: 'en route' });
-          addEvent(
-            'dispatch',
-            '<span class="ok">✓ BRAVO-3 dispatched</span> — backup for ALPHA-2 · ETA 7 min',
-          );
-          showToast('info', '📡 BRAVO-3 Dispatched', 'Backup unit · ETA 7 min');
-        },
-        onDeny: () => {
-          addEvent(
-            'assign',
-            '<span class="warn">Backup request denied</span> — single unit response confirmed',
-          );
-        },
-      });
-    });
-  }
-
-  // ── t=17s: Ask for descriptions
-  S(17000, () => {
-    addTranscript('dispatch', 'Can you describe the suspects to me?');
-  });
-
-  // ── t=19s: Caller describes suspects
-  S(19000, () => {
-    addTranscript(
-      'caller',
-      'Both male. One is wearing a red hoodie, medium build. The other one is in a black jacket — he\'s the one with the gun.',
-    );
-    addAiNote('Suspect descriptions logged — BOLO criteria captured');
-    addEvent(
-      'triage',
-      '<span class="info">Suspect descriptions</span>: #1 male red hoodie · #2 male black jacket, armed',
-    );
-    S(500, () => {
-      addSuspect('Male · Red hoodie · Medium build');
-      addSuspect('Male · Black jacket · Armed with firearm');
-    });
-  });
-
-  // ── t=22s: Narrator fills in, dispatcher update
-  S(22000, () => {
-    addTranscript(
-      'dispatch',
-      'Units are on their way. Stay on the line and stay out of sight. Do not approach the building.',
-    );
-  });
-
-  // ── t=23.5s: Narrative starts typing
-  S(23500, () => {
-    document.getElementById('rpt-status').textContent = 'WRITING';
-    typeNarrative(
-      `Caller (anonymous, cell 555-0147) reporting active armed robbery at Oak Street Pharmacy, 1425 Oak Street. Two male suspects confirmed inside premises — one armed with a firearm. Approximately 4–5 civilians (staff and customers) present inside.\n\nCaller is observing from external vantage point across the street and is not in immediate danger. Suspects have not exited the building as of initial report.\n\nSuspect #1: Male, red hoodie, medium build.\nSuspect #2: Male, black jacket, armed with firearm.`,
-      () => {
-        document.getElementById('rpt-status').textContent = 'DRAFTED';
-      },
-    );
-  });
-
-  // ── t=26s: Caller says suspect is coming out
-  S(26000, () => {
-    addTranscript(
-      'caller',
-      'Wait — one of them is coming out! The one in the black jacket — he\'s looking around — oh god he\'s running north on Oak Street!',
-    );
-    addAiNote('Escalation detected: suspect fleeing on foot — northbound Oak Street');
-    addEvent(
-      'scene',
-      '<span class="warn">⚠ Escalation</span>: suspect fleeing northbound Oak Street · situation dynamic',
-    );
-    showToast('err', '⚠ Escalation — Suspect Fleeing', 'Northbound Oak Street on foot');
-  });
-
-  // ── t=27.5s: BOLO proposal
-  S(27500, () => {
-    proposeAction({
-      type: 'ISSUE BOLO',
-      label: 'Armed suspect fleeing north on Oak St',
-      details: {
-        Subject: { val: 'Male, black jacket', cls: 'red' },
-        Direction: { val: 'Northbound Oak Street', cls: 'yellow' },
-        Armed: { val: 'YES — Firearm', cls: 'red' },
-        Status: { val: 'Fleeing on foot', cls: 'yellow' },
-      },
-      reason:
-        'Suspect actively fleeing scene. BOLO enables coordinated area-wide intercept with neighboring units.',
-      autoDelay: 8000,
-      onApprove: () => {
-        addEvent(
-          'dispatch',
-          '<span class="warn">BOLO issued</span> — armed male, black jacket, northbound Oak Street',
-        );
-        showToast('warn', '📢 BOLO Issued', 'Armed suspect · northbound Oak St');
-      },
-      onDeny: () => {
-        addEvent(
-          'dispatch',
-          '<span class="warn">BOLO declined</span> — manual broadcast recommended',
-        );
-      },
-    });
-  });
-
-  // ── t=29s: Dispatcher holds caller
-  S(29000, () => {
-    addTranscript(
-      'dispatch',
-      'Keep your distance — do not follow. Can you still see the second suspect inside the store?',
-    );
-  });
-
-  S(31000, () => {
-    addTranscript('caller', 'Yes, he\'s still inside with the staff. The other one is gone, he went north.');
-  });
-
-  // ── t=33s: ALPHA-2 arrives
-  S(33000, () => {
-    setPhase('scene');
-    updateUnit('ALPHA-2', 'On Scene', 'yellow');
-    addEvent(
-      'scene',
-      '<span class="warn">◉ ALPHA-2 on scene</span> — 1425 Oak Street · establishing perimeter',
-    );
-    showToast('info', '◉ ALPHA-2 On Scene', '1425 Oak Street · perimeter established');
-    setStats({ units: 1, unitsLabel: 'on scene' });
-  });
-
-  // ── t=34s: Reassure caller
-  S(34000, () => {
-    addTranscript(
-      'dispatch',
-      'Units have arrived. Please stay where you are. Officers are entering the building now.',
-    );
-    addTranscript('caller', 'Okay — thank you. They\'re going in.');
-  });
-
-  // ── t=37s: Scene update
-  S(37000, () => {
-    addEvent(
-      'scene',
-      '<span class="info">Scene update</span>: 1 suspect detained inside · hostages unharmed · suspect #2 outstanding',
-    );
-    updateUnit('ALPHA-2', 'On Scene — 1 detained', 'green');
-    showToast('success', '✓ Suspect In Custody', '1 of 2 detained · hostages safe');
-  });
-
-  // ── t=40s: BRAVO-3 arrives
-  S(40000, () => {
-    // Only if backup was added
-    if (report.units.find((u) => u.name === 'BRAVO-3')) {
-      updateUnit('BRAVO-3', 'On Scene — perimeter', 'yellow');
-      setStats({ units: 2, unitsLabel: 'on scene' });
-      addEvent(
-        'scene',
-        '<span class="warn">◉ BRAVO-3 on scene</span> — perimeter secured · suspect #2 search active',
-      );
-    }
-    addTranscript('caller', 'They got him — they got the one inside. The staff look okay.');
-    addTranscript(
-      'dispatch',
-      'Thank you for your help. Officers may need to take your statement shortly. You\'re safe to stay nearby.',
-    );
-  });
-
-  // ── t=44s: Narrative update with resolution
-  S(44000, () => {
-    document.getElementById('rpt-status').textContent = 'UPDATING';
-    typeNarrative(
-      `Caller (anonymous, cell 555-0147) reporting active armed robbery at Oak Street Pharmacy, 1425 Oak Street. Two male suspects confirmed inside premises — one armed with a firearm. Approximately 4–5 civilians (staff and customers) present inside.\n\nSuspect #2 (black jacket) fled scene on foot, northbound Oak Street, prior to unit arrival. BOLO issued.\n\nALPHA-2 arrived on scene at ${nowTs()}. Suspect #1 (red hoodie) detained without incident. All civilians confirmed unharmed. Scene secured.\n\nSuspect #2 remains outstanding. Area search underway.`,
-      () => {
-        document.getElementById('rpt-status').textContent = 'UPDATED';
-      },
-    );
-  });
-
-  // ── t=48s: Call end
-  S(48000, () => {
-    setPhase('close');
-    stopTimer();
-    addTranscript('dispatch', 'You can disconnect now. Thank you for calling. Stay safe.');
-    addEvent(
-      'close',
-      '<span class="ok">✓ Call closed</span> — incident active · units on scene · report filed',
-    );
-    showToast('success', '✓ Call Complete', 'Incident active — units managing scene');
-
-    const nextBtn = document.getElementById('next-btn');
-    nextBtn.style.display = '';
-    updateUnit('ALPHA-2', 'On Scene — scene control', 'green');
-    document.getElementById('rpt-status').textContent = 'FILED';
-  });
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// UI RESET & RESTART
+// UI RESET
 // ═════════════════════════════════════════════════════════════════════════════
 
 function resetUI() {
   // Clear timers
-  scenarioTimers.forEach((t) => clearTimeout(t));
-  scenarioTimers = [];
+  actionTimers.forEach((t) => clearTimeout(t));
+  actionTimers = [];
   clearInterval(durationInterval);
 
   // Reset state
@@ -946,6 +563,8 @@ function resetUI() {
     (narrativeTarget = ''),
     (narrativeDisplay = ''),
     (narrativeTyping = false);
+  activeIncidentId = null;
+  seenEscalations.clear();
   Object.assign(report, {
     incidentNum: '',
     timeReceived: '',
@@ -967,9 +586,8 @@ function resetUI() {
   const prioBadgeReset = document.getElementById('priority-badge');
   if (prioBadgeReset) prioBadgeReset.className = 'priority-badge';
   const recLabel = document.getElementById('rec-label');
-  recLabel.className = 'rec-live off';
-  recLabel.innerHTML = '<span class="rec-dot off" id="rec-dot2"></span> STANDBY';
-  document.getElementById('next-btn').style.display = 'none';
+  setRecLabel('standby', 'STANDBY');
+  updateCallControlState();
 
   // Reset stats
   document.getElementById('s-incident').textContent = '—';
@@ -994,6 +612,298 @@ function resetUI() {
     '<div id="event-empty">Waiting for call…</div>';
   document.getElementById('rpt-status').textContent = 'WAITING';
   updatePendingCount();
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// LIVE BACKEND — WebSocket event bus → dashboard UI
+// ═════════════════════════════════════════════════════════════════════════════
+
+function severityToPriority(severity: string) {
+  const map = {
+    CRITICAL: { priority: 'P1', priorityClass: 'red', label: 'P1 — IMMEDIATE' },
+    HIGH: { priority: 'P2', priorityClass: 'warn', label: 'P2 — URGENT' },
+    MEDIUM: { priority: 'P3', priorityClass: 'warn', label: 'P3 — STANDARD' },
+    LOW: { priority: 'P4', priorityClass: 'muted', label: 'P4 — LOW' },
+  };
+  return map[severity] || { priority: severity, priorityClass: 'warn', label: severity };
+}
+
+function envelopeIncidentId(envelope: Record<string, unknown>): string {
+  const data = (envelope.data as Record<string, unknown>) || {};
+  return String(envelope.incident_id || data.incident_id || '');
+}
+
+function matchesActiveIncident(envelope: Record<string, unknown>): boolean {
+  const topic = String(envelope.topic || '');
+  if (topic.startsWith('system.')) return true;
+  if (!activeIncidentId) return false;
+  const id = envelopeIncidentId(envelope);
+  return !id || id === activeIncidentId;
+}
+
+function applyReportFromBackend(rpt: Record<string, unknown>) {
+  if (rpt.incident_id) report.incidentNum = String(rpt.incident_id);
+  if (rpt.emergency_type || rpt.sub_type) {
+    const type = [rpt.emergency_type, rpt.sub_type].filter(Boolean).join(' — ');
+    if (type) setReportField('type', type);
+  }
+  if (rpt.severity) {
+    const { label, priorityClass } = severityToPriority(String(rpt.severity));
+    setReportField('priority', label, priorityClass);
+    setStats({ priority: label.slice(0, 2), priorityClass });
+  }
+  if (rpt.location) {
+    setReportField('location', String(rpt.location));
+    setStats({ location: String(rpt.location) });
+  }
+  if (rpt.caller_description) {
+    narrativeTyping = false;
+    report.narrative = String(rpt.caller_description);
+    renderReport();
+  }
+  if (Array.isArray(rpt.units_dispatched) && rpt.units_dispatched.length) {
+    report.units = rpt.units_dispatched.map((u: Record<string, unknown>) => ({
+      name: String(u.callsign || u.unit_id || '?'),
+      status: u.eta_seconds ? `ETA ${Math.ceil(Number(u.eta_seconds) / 60)}m` : 'Dispatched',
+      cls: 'green',
+    }));
+    renderReport();
+    setStats({ units: report.units.length, unitsLabel: 'responding' });
+  }
+  if (rpt.status === 'RESOLVED') {
+    document.getElementById('rpt-status').textContent = 'FILED';
+  } else if (report.incidentNum) {
+    document.getElementById('rpt-status').textContent = 'IN PROGRESS';
+  }
+}
+
+function updateCallControlState(): void {
+  const startBtn = document.getElementById('start-call-btn');
+  const stopBtn = document.getElementById('stop-call-btn');
+  const inCall = !!activeIncidentId;
+
+  if (startBtn) {
+    startBtn.disabled = !backendAvailable || inCall;
+    startBtn.hidden = inCall;
+    if (!backendAvailable) startBtn.textContent = '▶ Backend Offline';
+    else if (!inCall) startBtn.textContent = '▶ Start Call';
+  }
+  if (stopBtn) {
+    stopBtn.disabled = !backendAvailable || !inCall;
+    stopBtn.hidden = !inCall;
+  }
+}
+
+export function setBackendAvailable(available: boolean): void {
+  backendAvailable = available;
+  updateCallControlState();
+}
+
+export function setConnectionStatus(status: 'connected' | 'disconnected' | 'error'): void {
+  const el = document.getElementById('conn-status');
+  if (!el) return;
+  const labels = {
+    connected: '● LIVE',
+    disconnected: '● OFFLINE',
+    error: '● ERROR',
+  };
+  el.textContent = labels[status];
+  el.className = `conn-status ${status}`;
+}
+
+export function beginLiveCall(incidentId: string): void {
+  activeIncidentId = incidentId;
+  seenEscalations.clear();
+
+  report.incidentNum = incidentId;
+  report.timeReceived = nowTs();
+  report.type = '';
+  report.location = '';
+  report.priority = '';
+  report.caller = '';
+  report.units = [];
+  report.suspects = [];
+  report.narrative = '';
+
+  setStats({ incident: incidentId });
+  const callIdBadge = document.getElementById('call-id-badge');
+  if (callIdBadge) callIdBadge.textContent = incidentId;
+
+  startTimer();
+  setPhase('intake');
+  document.getElementById('rpt-status').textContent = 'IN PROGRESS';
+  addEvent(
+    'intake',
+    `<span class="err">▶ Call started</span> — incident <span class="purple">${esc(incidentId)}</span>`,
+  );
+
+  if (isBrowserMicSupported()) {
+    const ok = startBrowserMic(incidentId, (msg) => {
+      addEvent('system', `<span class="warn">Mic</span> — ${esc(msg)}`);
+    });
+    if (ok) {
+      setRecLabel('mic', 'MIC ON');
+      addEvent('system', '<span class="info">Browser mic listening</span> — speak clearly');
+    }
+  } else {
+    addEvent(
+      'system',
+      '<span class="warn">No browser mic</span> — use Chrome, or run <code>mic_transcriber</code> on Mac',
+    );
+  }
+
+  updateCallControlState();
+}
+
+export function endLiveCallUI(): void {
+  stopBrowserMic();
+  stopTimer();
+  setPhase('close');
+  addEvent('close', '<span class="ok">✓ Call ended</span> — report finalized');
+  document.getElementById('rpt-status').textContent = 'FILED';
+  activeIncidentId = null;
+  updateCallControlState();
+}
+
+export function handleBusMessage(envelope: Record<string, unknown>): void {
+  const topic = String(envelope.topic || '');
+  const data = (envelope.data as Record<string, unknown>) || {};
+
+  if (topic === 'system.heartbeat' || topic === 'system.snapshot') {
+    if (backendAvailable) setConnectionStatus('connected');
+    return;
+  }
+
+  if (!matchesActiveIncident(envelope)) return;
+
+  if (topic === 'system.call_started' || topic === 'system.incident_started') {
+    const id = envelopeIncidentId(envelope);
+    if (id && !activeIncidentId) beginLiveCall(id);
+    return;
+  }
+
+  if (topic === 'system.call_ended' || topic === 'call.end') {
+    if (activeIncidentId) endLiveCallUI();
+    return;
+  }
+
+  if (topic === 'transcript.chunk') {
+    const text = String(data.text || '');
+    if (text) addTranscript('caller', text);
+    return;
+  }
+
+  if (topic === 'triage.update') {
+    setPhase('triage');
+    const etype = String(data.emergency_type || '');
+    const sub = String(data.sub_type || '');
+    const typeLabel = sub ? `${etype} — ${sub}` : etype;
+    const sev = String(data.severity || '');
+    const { label, priorityClass } = severityToPriority(sev);
+    setStats({ type: typeLabel, priority: label.slice(0, 2), priorityClass });
+    if (typeLabel) setReportField('type', typeLabel);
+    if (sev) setReportField('priority', label, priorityClass);
+    const conf = data.confidence != null ? `${(Number(data.confidence) * 100).toFixed(0)}%` : '?';
+    addEvent(
+      'triage',
+      `<span class="warn">Triage</span> — ${esc(etype)} / ${esc(sub)} · ${esc(sev)} · conf ${conf}`,
+    );
+    addAiNote(`Triage: ${typeLabel} [${sev}]`);
+    return;
+  }
+
+  if (topic === 'location.confirmed' || topic === 'location.updated') {
+    setPhase('assign');
+    const addr =
+      String(data.resolved_address || data.raw_mention || data.address || '');
+    if (addr) {
+      setStats({ location: addr });
+      setReportField('location', addr);
+      addEvent('assign', `<span class="info">Location</span> — ${esc(addr)}`);
+    }
+    return;
+  }
+
+  if (topic === 'dispatch.confirmed') {
+    setPhase('dispatch');
+    const units = (data.units as Record<string, unknown>[]) || [];
+    unitCount = units.length;
+    setStats({ units: units.length, unitsLabel: 'dispatched' });
+    for (const u of units) {
+      const name = String(u.callsign || u.unit_id || '?');
+      const eta = u.eta_seconds
+        ? `ETA ${Math.ceil(Number(u.eta_seconds) / 60)} min`
+        : 'En route';
+      addUnit(name, eta, 'green');
+    }
+    const addr = String((data.incident as Record<string, unknown>)?.address || '');
+    addEvent(
+      'dispatch',
+      `<span class="ok">Dispatch confirmed</span> — ${units.length} unit(s)${addr ? ` → ${esc(addr)}` : ''}`,
+    );
+    return;
+  }
+
+  if (topic === 'report.update') {
+    applyReportFromBackend(data);
+    return;
+  }
+
+  if (topic === 'supervisor.escalation') {
+    const alertId = String(data.alert_id || `${topic}-${Date.now()}`);
+    if (seenEscalations.has(alertId)) return;
+    seenEscalations.add(alertId);
+    addEvent(
+      'triage',
+      `<span class="err">Supervisor</span> — ${esc(String(data.message || data.trigger || 'alert'))}`,
+    );
+    if (data.requires_human_decision) {
+      proposeAction({
+        type: 'SUPERVISOR',
+        label: String(data.trigger || 'Human review required'),
+        details: {
+          Severity: { val: String(data.severity || '?') },
+          Alert: { val: String(data.message || '').slice(0, 120) },
+        },
+        reason: String(data.suggested_action || data.message || ''),
+        autoDelay: 600000,
+        onApprove: () =>
+          addEvent('dispatch', '<span class="ok">Escalation acknowledged</span> by dispatcher'),
+        onDeny: () =>
+          addEvent('dispatch', '<span class="warn">Escalation dismissed</span> by dispatcher'),
+      });
+    }
+    return;
+  }
+
+  if (topic === 'supervisor.alert') {
+    addEvent('triage', `<span class="warn">Supervisor alert</span> — ${esc(String(data.trigger || ''))}`);
+  }
+}
+
+async function startLiveSession(): Promise<void> {
+  if (!backendAvailable || activeIncidentId) return;
+  resetUI();
+  try {
+    const incidentId = await startCall();
+    beginLiveCall(incidentId);
+  } catch (err) {
+    activeIncidentId = null;
+    updateCallControlState();
+    addEvent('system', `<span class="err">Failed to start call</span> — ${esc(String(err))}`);
+    throw err;
+  }
+}
+
+async function endLiveSession(): Promise<void> {
+  if (!activeIncidentId) return;
+  const id = activeIncidentId;
+  try {
+    await endCall(id);
+  } catch (err) {
+    addEvent('system', `<span class="err">End call error</span> — ${esc(String(err))}`);
+  }
+  endLiveCallUI();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1031,18 +941,22 @@ function bindActionQueueClicks(): void {
   });
 }
 
-/** Initialize dashboard UI (standalone demo — no backend). */
+/** Initialize dashboard — requires backend for call control. */
 export function initDashboard(): void {
-  const restartBtn = document.getElementById('restart-btn');
-  if (restartBtn) {
-    restartBtn.textContent = '▶ Start Demo';
-    restartBtn.style.borderColor = 'var(--success)';
-    restartBtn.style.color = 'var(--success)';
-    restartBtn.style.background = '#0d2a0d';
-    restartBtn.addEventListener('click', () => restartScenario());
-  }
-  const nextBtn = document.getElementById('next-btn');
-  nextBtn?.addEventListener('click', () => restartScenario());
+  document.getElementById('start-call-btn')?.addEventListener('click', async () => {
+    try {
+      await startLiveSession();
+    } catch {
+      /* error surfaced in event feed */
+    }
+  });
+
+  document.getElementById('stop-call-btn')?.addEventListener('click', async () => {
+    if (!activeIncidentId) return;
+    await endLiveSession();
+  });
+
+  updateCallControlState();
 
   document.querySelector('#report-panel .panel-toggle')?.addEventListener('click', () => {
     toggleCollapsiblePanel('report-panel');
@@ -1053,9 +967,9 @@ export function initDashboard(): void {
 
   bindActionQueueClicks();
   initReportInlineEdit();
-}
 
-export function restartScenario(): void {
-  resetUI();
-  setTimeout(runScenario, 300);
+  const micHint = isBrowserMicSupported()
+    ? 'click <b>Start Call</b> and allow microphone access'
+    : 'use Chrome for browser mic, or run <code>mic_transcriber</code> on Mac';
+  addEvent('system', `<span class="ok">◈ DispatchAI ready</span> — ${micHint}`);
 }

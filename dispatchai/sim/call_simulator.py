@@ -167,20 +167,26 @@ async def run_scenario(script: list[tuple[float, str, str]], incident_id: str) -
     await asyncio.sleep(5.0)
 
 
-async def run_cardiac_arrest(incident_id: str | None = None) -> None:
-    iid = await start_call(incident_id)
+async def run_cardiac_arrest(incident_id: str | None = None, feed_only: bool = False) -> None:
+    iid = incident_id if feed_only else await start_call(incident_id)
+    if feed_only and not iid:
+        raise ValueError("--feed-only requires --incident-id")
     try:
         await run_scenario(SCENARIOS["cardiac_arrest"], iid)
     finally:
-        await end_call(iid)
+        if not feed_only:
+            await end_call(iid)
 
 
-async def run_structure_fire(incident_id: str | None = None) -> None:
-    iid = await start_call(incident_id)
+async def run_structure_fire(incident_id: str | None = None, feed_only: bool = False) -> None:
+    iid = incident_id if feed_only else await start_call(incident_id)
+    if feed_only and not iid:
+        raise ValueError("--feed-only requires --incident-id")
     try:
         await run_scenario(SCENARIOS["structure_fire"], iid)
     finally:
-        await end_call(iid)
+        if not feed_only:
+            await end_call(iid)
 
 
 async def run_multi_call() -> None:
@@ -200,7 +206,7 @@ async def run_multi_call() -> None:
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
-async def _main(scenario: str, incident_id: str | None) -> None:
+async def _main(scenario: str, incident_id: str | None, feed_only: bool = False) -> None:
     log.info("DispatchAI Call Simulator — scenario: %s", scenario)
     log.info("API server: %s", API_BASE)
 
@@ -215,10 +221,14 @@ async def _main(scenario: str, incident_id: str | None) -> None:
         log.error("Make sure the server is running: uvicorn api.main:app --port 8000")
         return
 
+    if feed_only and scenario == "multi_call":
+        log.error("--feed-only is not supported for multi_call")
+        return
+
     if scenario == "cardiac_arrest":
-        await run_cardiac_arrest(incident_id)
+        await run_cardiac_arrest(incident_id, feed_only=feed_only)
     elif scenario == "structure_fire":
-        await run_structure_fire(incident_id)
+        await run_structure_fire(incident_id, feed_only=feed_only)
     elif scenario == "multi_call":
         await run_multi_call()
     else:
@@ -238,5 +248,10 @@ if __name__ == "__main__":
         default=None,
         help="Optional custom incident ID (auto-generated if omitted)",
     )
+    parser.add_argument(
+        "--feed-only",
+        action="store_true",
+        help="Feed script into an existing incident (use with --incident-id; start call from dashboard)",
+    )
     args = parser.parse_args()
-    asyncio.run(_main(args.scenario, args.incident_id))
+    asyncio.run(_main(args.scenario, args.incident_id, feed_only=args.feed_only))

@@ -14,8 +14,9 @@
     <div class="call-duration inactive" id="call-duration">00:00</div>
   </div>
   <div class="header-right">
-    <button class="header-btn next" id="next-btn" type="button">▶ Next Call</button>
-    <button class="header-btn" id="restart-btn" type="button">↺ Restart Demo</button>
+    <span id="conn-status" class="conn-status disconnected" title="Backend WebSocket">● OFFLINE</span>
+    <button class="header-btn start" id="start-call-btn" type="button">▶ Start Call</button>
+    <button class="header-btn stop" id="stop-call-btn" type="button" hidden>■ Stop Call</button>
   </div>
 </header>
 

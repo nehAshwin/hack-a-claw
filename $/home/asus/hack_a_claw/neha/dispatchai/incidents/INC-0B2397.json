@@ -1,0 +1,93 @@
+{
+  "incident_id": "INC-0B2397",
+  "call_start": "2026-05-16T14:00:33.081418+00:00",
+  "caller_description": "",
+  "emergency_type": "",
+  "sub_type": "",
+  "severity": "",
+  "location": "",
+  "lat": null,
+  "lng": null,
+  "persons_involved": null,
+  "units_dispatched": [],
+  "supervisor_alerts": [
+    {
+      "time": "14:00:43",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    },
+    {
+      "time": "14:00:44",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    },
+    {
+      "time": "14:00:45",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    },
+    {
+      "time": "14:00:46",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    },
+    {
+      "time": "14:00:47",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    },
+    {
+      "time": "14:00:48",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    },
+    {
+      "time": "14:00:49",
+      "trigger": "silent_call",
+      "message": "",
+      "requires_human_decision": false
+    }
+  ],
+  "timeline": [
+    {
+      "time": "14:00:43",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:44",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:45",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:46",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:47",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:48",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:49",
+      "event": "\u26a0 Supervisor alert: silent_call"
+    },
+    {
+      "time": "14:00:50",
+      "event": "Call ended \u2014 incident report finalized"
+    }
+  ],
+  "status": "RESOLVED",
+  "closed_at": "2026-05-16T14:00:50.040957+00:00"
+}

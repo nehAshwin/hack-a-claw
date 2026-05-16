@@ -305,6 +305,7 @@ async def _main(
     chunk_seconds: float,
     input_device: int | None = None,
     watch: bool = False,
+    no_start: bool = False,
 ) -> None:
     if not os.getenv("NVIDIA_API_KEY") and os.getenv("NIM_STUB_MODE", "true").lower() != "false":
         log.error("NVIDIA_API_KEY not set. Export it or add it to .env")
@@ -317,7 +318,14 @@ async def _main(
         log.error("Start the API server first: uvicorn api.main:app --host 0.0.0.0 --port 8000")
         sys.exit(1)
 
-    iid = start_call(incident_id)
+    if no_start:
+        if not incident_id:
+            log.error("--no-start requires --incident-id (start the call from the dashboard first)")
+            sys.exit(1)
+        iid = incident_id
+        log.info("Feed-only mode — using existing incident %s (start/stop via dashboard)", iid)
+    else:
+        iid = start_call(incident_id)
     stop = asyncio.Event()
     watch_task: asyncio.Task | None = None
 
@@ -327,7 +335,10 @@ async def _main(
     def _handle_sigint(sig, frame) -> None:
         if stop.is_set():
             return
-        log.info("\nStopping… ending incident %s", iid)
+        if no_start:
+            log.info("\nStopping mic…")
+        else:
+            log.info("\nStopping… ending incident %s", iid)
         stop.set()
 
     signal.signal(signal.SIGINT, _handle_sigint)
@@ -344,7 +355,8 @@ async def _main(
             if watch_task:
                 watch_task.cancel()
                 await asyncio.gather(watch_task, return_exceptions=True)
-            await end_call(client, iid)
+            if not no_start:
+                await end_call(client, iid)
 
 
 def main() -> None:
@@ -378,6 +390,11 @@ def main() -> None:
         action="store_true",
         help="Print live agent events (triage, dispatch, scribe) from server WebSocket",
     )
+    parser.add_argument(
+        "--no-start",
+        action="store_true",
+        help="Do not start/end the call — use an incident already started from the dashboard",
+    )
     args = parser.parse_args()
     if args.list_input_devices:
         try:
@@ -396,6 +413,7 @@ def main() -> None:
         args.chunk_seconds,
         input_device=args.input_device,
         watch=args.watch,
+        no_start=args.no_start,
     ))
 
 

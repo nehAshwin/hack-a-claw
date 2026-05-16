@@ -1,0 +1,10 @@
+{
+  "name": "hack-a-claw",
+  "private": true,
+  "scripts": {
+    "dev": "bash scripts/dev-mac.sh",
+    "dev:local": "bash scripts/dev.sh",
+    "server": "bash scripts/spark-server.sh",
+    "setup": "cd frontend && npm install"
+  }
+}

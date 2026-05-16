@@ -84,6 +84,7 @@ class SupervisorAgent:
             "alert_count":  0,
             "last_chunk_ts": time.time(),
             "chunk_confidences": [],
+            "last_silent_escalation_ts": 0.0,
         })
         self._running = False
 
@@ -108,6 +109,7 @@ class SupervisorAgent:
 
         if topic == "transcript.chunk":
             state["last_chunk_ts"] = time.time()
+            state["last_silent_escalation_ts"] = 0.0
             if event.get("_fallback") or event.get("_passthrough"):
                 return
             conf = event.get("confidence", 1.0)
@@ -162,6 +164,10 @@ class SupervisorAgent:
                     "requires_human_decision": False,
                 }, event)
             elif trigger == "silent_call":
+                now = time.time()
+                if now - state.get("last_silent_escalation_ts", 0) < 60:
+                    return
+                state["last_silent_escalation_ts"] = now
                 await self._escalate(inc_id, {
                     "trigger":   "silent_call",
                     "severity":  "CRITICAL",
