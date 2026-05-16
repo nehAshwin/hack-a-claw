@@ -5,11 +5,15 @@ Shared async NIM inference client for all DispatchAI agents.
 
 STUB_MODE=True  → returns hardcoded JSON matching each agent's output shape.
                   Use this before NIM containers are running.
-STUB_MODE=False → calls real Nemotron NIM endpoints on the GX10.
+STUB_MODE=False → calls real Nemotron NIM endpoints (cloud or local GX10).
 
-Endpoints (set in .env or env vars):
-  NIM_NANO_URL  = http://localhost:8081/v1   (Nemotron-3-nano-30b-a3b)
-  NIM_SUPER_URL = http://localhost:8082/v1   (Nemotron-3-super-120b-a12b)
+Cloud API (set NVIDIA_API_KEY):
+  NIM_NANO_URL  = https://integrate.api.nvidia.com/v1  (default when key is set)
+  NIM_SUPER_URL = https://integrate.api.nvidia.com/v1  (default when key is set)
+
+Local NIM containers (no API key needed):
+  NIM_NANO_URL  = http://localhost:8081/v1
+  NIM_SUPER_URL = http://localhost:8082/v1
 """
 
 from __future__ import annotations
@@ -24,18 +28,26 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-# ── Toggle this to False once NIM containers are running ──────────────────────
+# ── Toggle this to False once NIM containers or API key are available ─────────
 STUB_MODE: bool = os.getenv("NIM_STUB_MODE", "true").lower() != "false"
 
+# If NVIDIA_API_KEY is set, default to NVIDIA's cloud inference endpoint.
+# Otherwise fall back to local NIM container ports.
+_NVIDIA_API_KEY: str = os.getenv("NVIDIA_API_KEY", "")
+_CLOUD_BASE = "https://integrate.api.nvidia.com/v1"
+_DEFAULT_NANO_URL  = _CLOUD_BASE if _NVIDIA_API_KEY else "http://localhost:8081/v1"
+_DEFAULT_SUPER_URL = _CLOUD_BASE if _NVIDIA_API_KEY else "http://localhost:8082/v1"
+
 NIM_ENDPOINTS: dict[str, str] = {
-    "nano":  os.getenv("NIM_NANO_URL",  "http://localhost:8081/v1"),
-    "super": os.getenv("NIM_SUPER_URL", "http://localhost:8082/v1"),
+    "nano":  os.getenv("NIM_NANO_URL",  _DEFAULT_NANO_URL),
+    "super": os.getenv("NIM_SUPER_URL", _DEFAULT_SUPER_URL),
 }
 
-# Model name strings sent in the payload
+# Model name strings sent in the API payload.
+# The cloud API uses the "nvidia/" namespace prefix.
 NIM_MODELS: dict[str, str] = {
-    "nano":  "nemotron-3-nano-30b-a3b",
-    "super": "nemotron-3-super-120b-a12b",
+    "nano":  "nvidia/nemotron-3-nano-30b-a3b",
+    "super": "nvidia/nemotron-3-super-120b-a12b",
 }
 
 # ── Stub responses keyed by (model_tier, agent_hint) ─────────────────────────
@@ -161,9 +173,13 @@ async def nim_complete(
     if response_format:
         payload["response_format"] = response_format
 
+    headers: dict[str, str] = {}
+    if _NVIDIA_API_KEY:
+        headers["Authorization"] = f"Bearer {_NVIDIA_API_KEY}"
+
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(f"{endpoint}/chat/completions", json=payload)
+            resp = await client.post(f"{endpoint}/chat/completions", json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
 
@@ -200,9 +216,10 @@ async def health_check(model_tier: str) -> bool:
     """Ping the NIM endpoint. Returns True if reachable."""
     if STUB_MODE:
         return True
+    hdr = {"Authorization": f"Bearer {_NVIDIA_API_KEY}"} if _NVIDIA_API_KEY else {}
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{NIM_ENDPOINTS[model_tier]}/models")
+            resp = await client.get(f"{NIM_ENDPOINTS[model_tier]}/models", headers=hdr)
             return resp.status_code == 200
     except Exception:
         return False
