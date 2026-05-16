@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 
 from rapidfuzz import fuzz, process as fuzz_process
@@ -42,8 +43,20 @@ If no address or location is mentioned: {"raw_mention": null, "confidence": 0.0}
 No preamble, no explanation, no markdown.
 """
 
-LOCATION_CONFIRM_THRESHOLD = 0.80
+LOCATION_CONFIRM_THRESHOLD = 0.70
 LOCATION_TIMEOUT_SECONDS   = 45
+
+# Regex fallback when LLM misses an address embedded in noisy ASR text.
+_ADDRESS_RE = re.compile(
+    r"\b(\d{1,5})\s+((?:[A-Za-z0-9]+\s+)*?"
+    r"(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Boulevard|Blvd|Lane|Ln))\b",
+    re.IGNORECASE,
+)
+_STREET_ONLY_RE = re.compile(
+    r"\b((?:[A-Za-z0-9]+\s+)*?"
+    r"(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Boulevard|Blvd|Lane|Ln))\b",
+    re.IGNORECASE,
+)
 
 # Santa Cruz street database (in production: loaded from streets.db via OSM)
 # These are real Santa Cruz streets with approximate centroids used for demo
@@ -61,6 +74,7 @@ STREET_DB: list[dict] = [
     {"name": "Cayuga Street",       "lat": 36.9730, "lng": -122.0350},
     {"name": "Walnut Avenue",       "lat": 36.9760, "lng": -122.0280},
     {"name": "Bay Street",          "lat": 36.9700, "lng": -122.0460},
+    {"name": "Beach Street",        "lat": 36.9642, "lng": -122.0174},  # Boardwalk / structure_fire demo
     {"name": "High Street",         "lat": 36.9690, "lng": -122.0490},
     {"name": "Western Drive",       "lat": 36.9670, "lng": -122.0510},
     {"name": "East Cliff Drive",    "lat": 36.9630, "lng": -122.0150},
@@ -74,6 +88,80 @@ STREET_DB: list[dict] = [
     {"name": "Swift Street",        "lat": 36.9800, "lng": -122.0460},
     {"name": "Natural Bridges Drive","lat": 36.9810, "lng": -122.0560},
 ]
+
+# Landmark phrases → canonical street (structure_fire: boardwalk near Beach St)
+LANDMARK_HINTS: list[tuple[str, str]] = [
+    ("boardwalk", "Beach Street"),
+    ("beach street", "Beach Street"),
+    ("santa cruz beach", "Beach Street"),
+    ("roller coaster", "Beach Street"),
+    ("rollercoaster", "Beach Street"),
+]
+
+
+def _regex_extract(transcript: str) -> dict | None:
+    """Pull house number + street from transcript without LLM."""
+    m = _ADDRESS_RE.search(transcript)
+    if m:
+        return {
+            "raw_mention":  m.group(0),
+            "street_number": m.group(1),
+            "street_name":  m.group(2).strip(),
+            "landmark":     None,
+            "confidence":   0.88,
+        }
+    m = _STREET_ONLY_RE.search(transcript)
+    if m:
+        return {
+            "raw_mention":  m.group(0),
+            "street_number": None,
+            "street_name":  m.group(1).strip(),
+            "landmark":     None,
+            "confidence":   0.75,
+        }
+    lower = transcript.lower()
+    for phrase, street in LANDMARK_HINTS:
+        if phrase in lower:
+            return {
+                "raw_mention":  phrase,
+                "street_number": None,
+                "street_name":  street,
+                "landmark":     phrase,
+                "confidence":   0.72,
+            }
+    return None
+
+
+def _merge_extraction(llm: dict, regex: dict | None) -> dict:
+    """Prefer regex when it has a street number; otherwise fill gaps from regex."""
+    if not regex:
+        return llm
+    if not llm:
+        return dict(regex)
+    merged = dict(llm)
+    if regex.get("street_number"):
+        merged.update({k: v for k, v in regex.items() if v is not None})
+    else:
+        for key in ("street_name", "landmark", "raw_mention"):
+            if not merged.get(key) and regex.get(key):
+                merged[key] = regex[key]
+        if merged.get("confidence", 0) < regex.get("confidence", 0):
+            merged["confidence"] = regex["confidence"]
+    return merged
+
+
+def _normalize_street_number(street_number: str | None) -> str | None:
+    """Fix common ASR mistakes, e.g. '412' transcribed as '04:12'."""
+    if not street_number:
+        return None
+    s = street_number.strip()
+    m = re.match(r"^0?(\d{1,2}):(\d{2})$", s)
+    if m:
+        left, right = int(m.group(1)), int(m.group(2))
+        # Time-shaped token in an address context is usually a misheard house number.
+        if left < 24 and right < 60:
+            return str(left * 100 + right) if left else str(right)
+    return s.replace(":", "") or None
 
 
 def _fuzzy_match_street(street_name: str) -> dict | None:
@@ -152,30 +240,42 @@ class LocationAgent:
             extracted = json.loads(result) if isinstance(result, str) else result
         except Exception as e:
             log.error("[location] extraction error: %s", e)
-            return
+            extracted = {}
 
-        if not extracted.get("raw_mention") or extracted.get("confidence", 0) < 0.3:
+        regex_hit = _regex_extract(full_transcript)
+        extracted = _merge_extraction(extracted, regex_hit)
+
+        if not extracted.get("raw_mention") and not extracted.get("street_name"):
+            return
+        if extracted.get("confidence", 0) < 0.3 and not regex_hit:
             return
 
         # Fuzzy-match street name
-        street_match = _fuzzy_match_street(extracted.get("street_name") or extracted.get("raw_mention", ""))
+        street_query = extracted.get("street_name") or extracted.get("raw_mention", "")
+        street_match = _fuzzy_match_street(street_query)
         if not street_match:
+            log.debug(
+                "[location] no street match for %r (incident %s)",
+                street_query[:80], self.incident_id,
+            )
             return
 
+        street_number = _normalize_street_number(extracted.get("street_number"))
         lat, lng = _offset_coords(
             street_match["lat"],
             street_match["lng"],
-            extracted.get("street_number"),
+            street_number,
         )
         resolved_confidence = min(
             extracted["confidence"] * street_match["match_score"],
             0.99,
         )
 
+        number_part = f"{street_number} " if street_number else ""
         location_event = {
             "incident_id":       self.incident_id,
             "raw_mention":       extracted.get("raw_mention"),
-            "resolved_address":  f"{extracted.get('street_number', '')} {street_match['name']}, Santa Cruz, CA".strip(),
+            "resolved_address":  f"{number_part}{street_match['name']}, Santa Cruz, CA".strip(),
             "landmark":          extracted.get("landmark"),
             "lat":               lat,
             "lng":               lng,

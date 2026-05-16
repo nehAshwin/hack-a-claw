@@ -1,37 +1,30 @@
 """
 sim/mic_transcriber.py
 ───────────────────────
-Live microphone → NVIDIA Parakeet ASR → DispatchAI agent pipeline.
+Live microphone → NVIDIA Parakeet ASR → full DispatchAI agent pipeline.
 
-Captures audio from the system microphone in rolling chunks, transcribes
-each chunk using NVIDIA's Parakeet TDT model via Riva gRPC (same NVIDIA_API_KEY
-used by the rest of the system), and streams the resulting text to the running
-FastAPI server via /sim/feed.
+Run the API server on the GX Spark, then run this script on your Mac (mic + ASR).
 
-Prerequisites on the GX Spark (one-time setup):
-  sudo apt-get install portaudio19-dev
-  pip install sounddevice nvidia-riva-client
+  # Spark
+  cd dispatchai && uvicorn api.main:app --host 0.0.0.0 --port 8000
 
-Usage (with the API server already running):
-  python -m sim.mic_transcriber
-  python -m sim.mic_transcriber --chunk-seconds 3
-  python -m sim.mic_transcriber --incident-id INC-DEMO-01
-
-Press Ctrl+C to end the call and close the incident cleanly.
+  # Mac — set dispatchai/.env: DISPATCH_API_URL, NVIDIA_API_KEY, NIM_STUB_MODE=false
+  cd dispatchai
+  python -m sim.mic_transcriber --list-input-devices
+  python -m sim.mic_transcriber --input-device 3 --chunk-seconds 3 --watch
 
 Flow:
-  Mic → sounddevice (raw float32 PCM)
-      → convert to int16 bytes (Riva expects 16-bit PCM)
-      → nim_transcribe() → NVIDIA Parakeet TDT (grpc.nvcf.nvidia.com)
-      → POST /sim/feed {text}
-          → TranscriptionAgent (Nemotron Nano normalization)
-              → TriageAgent / LocationAgent / DispatchAgent / ScribeAgent
+  Mic → Parakeet ASR (nim_transcribe) → POST /sim/feed
+      → TranscriptionAgent → Triage / Location / Dispatch / Scribe / Supervisor
+
+Use --watch to print agent bus events (triage, dispatch, report) on this terminal.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import queue
@@ -40,6 +33,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -65,8 +59,28 @@ CHANNELS    = 1
 DTYPE       = "float32"
 SILENCE_RMS = 0.001    # chunks quieter than this are skipped (lowered for sensitivity)
 
+# Bus topics shown when --watch is enabled (full orchestration visibility)
+WATCH_TOPICS = frozenset({
+    "transcript.chunk",
+    "triage.update",
+    "location.confirmed",
+    "location.updated",
+    "location.partial",
+    "location.ambiguous",
+    "dispatch.confirmed",
+    "report.update",
+    "supervisor.alert",
+    "supervisor.escalation",
+})
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _ws_url(http_base: str) -> str:
+    parsed = urlparse(http_base)
+    scheme = "wss" if parsed.scheme == "https" else "ws"
+    netloc = parsed.netloc or parsed.path
+    return f"{scheme}://{netloc}/ws/dispatch"
 
 def _rms(audio: np.ndarray) -> float:
     return float(np.sqrt(np.mean(audio ** 2)))
@@ -89,23 +103,105 @@ def start_call(incident_id: str | None) -> str:
     return iid
 
 
-def feed_text(incident_id: str, text: str) -> None:
+async def feed_text(client: httpx.AsyncClient, incident_id: str, text: str) -> bool:
     try:
-        httpx.post(
+        resp = await client.post(
             f"{API_BASE}/sim/feed",
             json={"incident_id": incident_id, "text": text},
-            timeout=5.0,
+            timeout=30.0,
         )
+        resp.raise_for_status()
+        return True
+    except httpx.HTTPStatusError as e:
+        log.error("feed rejected (%s): %s", e.response.status_code, e.response.text[:200])
     except Exception as e:
         log.warning("feed_text error: %s", e)
+    return False
 
 
-def end_call(incident_id: str) -> None:
+async def end_call(client: httpx.AsyncClient, incident_id: str) -> None:
     try:
-        httpx.post(f"{API_BASE}/call/end", json={"incident_id": incident_id})
+        resp = await client.post(
+            f"{API_BASE}/call/end",
+            json={"incident_id": incident_id},
+            timeout=10.0,
+        )
+        if resp.status_code == 404:
+            return
+        resp.raise_for_status()
         log.info("✓ Incident %s closed", incident_id)
     except Exception as e:
         log.warning("end_call error: %s", e)
+
+
+def _format_pipeline_event(envelope: dict) -> str | None:
+    topic = envelope.get("topic", "")
+    if topic not in WATCH_TOPICS:
+        return None
+    data = envelope.get("data") or {}
+    if topic == "transcript.chunk":
+        return f"[transcription] {data.get('text', '')[:100]}"
+    if topic == "triage.update":
+        return (
+            f"[triage] {data.get('emergency_type')} / {data.get('sub_type')} "
+            f"severity={data.get('severity')} conf={data.get('confidence', 0):.2f}"
+        )
+    if topic.startswith("location."):
+        addr = (
+            data.get("resolved_address")
+            or data.get("raw_mention")
+            or data.get("address")
+            or data.get("raw_location")
+        )
+        conf = data.get("confidence")
+        extra = f" conf={conf:.2f}" if conf is not None else ""
+        lat, lng = data.get("lat"), data.get("lng")
+        coords = f" ({lat:.4f}, {lng:.4f})" if lat is not None and lng is not None else ""
+        return f"[location] {topic.split('.', 1)[-1]}: {addr or '(no address)'}{coords}{extra}"
+    if topic == "dispatch.confirmed":
+        units = data.get("units") or data.get("units_dispatched") or data.get("unit_ids") or []
+        addr = (data.get("incident") or {}).get("address", "")
+        return f"[dispatch] {len(units)} unit(s) → {addr or '?'}"
+    if topic == "report.update":
+        rpt = data.get("report") or data
+        etype = rpt.get("emergency_type") or rpt.get("triage", {}).get("emergency_type", "?")
+        return f"[scribe] report updated — type={etype}"
+    if topic == "supervisor.alert":
+        return f"[supervisor] alert: {data.get('trigger')}"
+    if topic == "supervisor.escalation":
+        return f"[supervisor] ESCALATION: {data.get('reason', data)}"
+    return f"[{topic}] {str(data)[:120]}"
+
+
+async def watch_pipeline(incident_id: str, stop: asyncio.Event) -> None:
+    """Subscribe to server WebSocket and log agent pipeline events for this incident."""
+    try:
+        import websockets
+    except ImportError:
+        log.error("--watch requires websockets. Run: pip install websockets")
+        return
+
+    ws_url = _ws_url(API_BASE)
+    log.info("Watching agent pipeline on %s (incident %s)", ws_url, incident_id)
+    try:
+        async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
+            while not stop.is_set():
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
+                envelope = json.loads(raw)
+                if envelope.get("incident_id") not in ("", incident_id):
+                    data = envelope.get("data") or {}
+                    if data.get("incident_id") not in ("", incident_id):
+                        continue
+                line = _format_pipeline_event(envelope)
+                if line:
+                    log.info("→ %s", line)
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        log.warning("pipeline watch ended: %s", e)
 
 
 def health_check() -> bool:
@@ -121,7 +217,13 @@ def health_check() -> bool:
 
 # ── Main mic loop ─────────────────────────────────────────────────────────────
 
-async def run_mic_loop(incident_id: str, chunk_seconds: float, input_device: int | None = None) -> None:
+async def run_mic_loop(
+    client: httpx.AsyncClient,
+    incident_id: str,
+    chunk_seconds: float,
+    input_device: int | None = None,
+    stop: asyncio.Event | None = None,
+) -> None:
     """Capture mic audio in chunks, transcribe via Parakeet, feed to API."""
     try:
         import sounddevice as sd
@@ -163,7 +265,7 @@ async def run_mic_loop(incident_id: str, chunk_seconds: float, input_device: int
         callback=_audio_callback,
     ):
         chunk_num = 0
-        while True:
+        while not (stop and stop.is_set()):
             try:
                 audio_chunk = audio_q.get(timeout=chunk_seconds + 1.0)
             except queue.Empty:
@@ -190,38 +292,58 @@ async def run_mic_loop(incident_id: str, chunk_seconds: float, input_device: int
                 continue
 
             log.info("chunk %d [%.1fs]: %s", chunk_num, elapsed, text[:80])
-            feed_text(incident_id, text)
+            ok = await feed_text(client, incident_id, text)
+            if ok:
+                log.info("  ↳ fed to pipeline — agents processing…")
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
-async def _main(incident_id: str | None, chunk_seconds: float, input_device: int | None = None) -> None:
-    if not os.getenv("NVIDIA_API_KEY"):
+async def _main(
+    incident_id: str | None,
+    chunk_seconds: float,
+    input_device: int | None = None,
+    watch: bool = False,
+) -> None:
+    if not os.getenv("NVIDIA_API_KEY") and os.getenv("NIM_STUB_MODE", "true").lower() != "false":
         log.error("NVIDIA_API_KEY not set. Export it or add it to .env")
         sys.exit(1)
 
-    log.info("DispatchAI Live Mic Transcriber — NVIDIA Parakeet TDT")
-    log.info("API: %s | Chunk: %.1fs", API_BASE, chunk_seconds)
+    log.info("DispatchAI Live Mic — full agent pipeline test")
+    log.info("API: %s | Chunk: %.1fs | Watch: %s", API_BASE, chunk_seconds, watch)
 
     if not health_check():
-        log.error("Start the API server first: uvicorn api.main:app --port 8000")
+        log.error("Start the API server first: uvicorn api.main:app --host 0.0.0.0 --port 8000")
         sys.exit(1)
 
     iid = start_call(incident_id)
+    stop = asyncio.Event()
+    watch_task: asyncio.Task | None = None
 
-    def _handle_sigint(sig, frame):
+    if watch:
+        watch_task = asyncio.create_task(watch_pipeline(iid, stop))
+
+    def _handle_sigint(sig, frame) -> None:
+        if stop.is_set():
+            return
         log.info("\nStopping… ending incident %s", iid)
-        end_call(iid)
-        sys.exit(0)
+        stop.set()
 
     signal.signal(signal.SIGINT, _handle_sigint)
 
-    try:
-        await run_mic_loop(iid, chunk_seconds, input_device=input_device)
-    except Exception as e:
-        log.error("Fatal error: %s", e)
-    finally:
-        end_call(iid)
+    async with httpx.AsyncClient() as client:
+        try:
+            await run_mic_loop(
+                client, iid, chunk_seconds, input_device=input_device, stop=stop,
+            )
+        except Exception as e:
+            log.error("Fatal error: %s", e)
+        finally:
+            stop.set()
+            if watch_task:
+                watch_task.cancel()
+                await asyncio.gather(watch_task, return_exceptions=True)
+            await end_call(client, iid)
 
 
 def main() -> None:
@@ -250,6 +372,11 @@ def main() -> None:
         default=None,
         help="Input device index to use (see --list-input-devices)",
     )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Print live agent events (triage, dispatch, scribe) from server WebSocket",
+    )
     args = parser.parse_args()
     if args.list_input_devices:
         try:
@@ -263,7 +390,12 @@ def main() -> None:
                 log.info("  [%d] %s (inputs=%s, default_samplerate=%s)",
                          i, dev.get("name"), dev.get("max_input_channels"), dev.get("default_samplerate"))
         sys.exit(0)
-    asyncio.run(_main(args.incident_id, args.chunk_seconds, input_device=args.input_device))
+    asyncio.run(_main(
+        args.incident_id,
+        args.chunk_seconds,
+        input_device=args.input_device,
+        watch=args.watch,
+    ))
 
 
 if __name__ == "__main__":

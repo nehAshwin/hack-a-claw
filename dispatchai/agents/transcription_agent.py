@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import time
-import uuid
 
 from nim.nim_client import nim_complete
 
@@ -59,7 +58,7 @@ class TranscriptionAgent:
 
         while self._running:
             try:
-                raw_text: str = await asyncio.wait_for(raw_q.get(), timeout=1.0)
+                raw_msg = await asyncio.wait_for(raw_q.get(), timeout=1.0)
             except asyncio.TimeoutError:
                 # Check for silence (> 10s without input → supervisor alert)
                 if time.time() - self._last_chunk_time > 10:
@@ -68,6 +67,16 @@ class TranscriptionAgent:
                         "trigger": "silent_call",
                         "silence_seconds": round(time.time() - self._last_chunk_time, 1),
                     })
+                continue
+
+            if isinstance(raw_msg, dict):
+                if raw_msg.get("incident_id") not in (None, "", self.incident_id):
+                    continue
+                raw_text = raw_msg.get("text", "")
+            else:
+                raw_text = str(raw_msg)
+
+            if not raw_text.strip():
                 continue
 
             self._last_chunk_time = time.time()
@@ -97,10 +106,11 @@ class TranscriptionAgent:
         except Exception as e:
             log.error("[transcription] error processing chunk: %s", e)
             # Pass raw text through on failure so downstream agents aren't blocked
+            text = raw_text if isinstance(raw_text, str) else str(raw_text)
             return {
                 "chunk_id":   self._chunk_counter,
                 "timestamp":  time.time(),
-                "text":       raw_text,
+                "text":       text,
                 "confidence": 0.5,
                 "incident_id": self.incident_id,
                 "_fallback":  True,
