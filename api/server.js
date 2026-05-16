@@ -196,6 +196,42 @@ app.get('/api/incidents', requireAuth, async (req, res) => {
   res.json(data);
 });
 
+app.post('/api/incidents/:id/workflows', requireIncidentAccess, async (req, res) => {
+  const incidentId = req.params.id;
+  const run = {
+    incident_id: incidentId,
+    profile_id: req.user?.id ?? null,
+    workflow_name: req.body.workflow_name || 'unknown',
+    status: req.body.status || 'completed',
+    input: req.body.input || {},
+    output: req.body.output || {},
+    logs: req.body.logs || [],
+    metadata: req.body.metadata || {},
+    started_at: req.body.started_at || new Date().toISOString(),
+    completed_at: req.body.completed_at || new Date().toISOString(),
+  };
+
+  const { data, error } = await supabase.from('workflow_runs').insert(run).select().single();
+  if (error) {
+    return sendError(res, 500, error.message);
+  }
+  res.json(data);
+});
+
+app.get('/api/incidents/:id/workflows', requireIncidentAccess, async (req, res) => {
+  const incidentId = req.params.id;
+  const { data, error } = await supabase
+    .from('workflow_runs')
+    .select('*')
+    .eq('incident_id', incidentId)
+    .order('started_at', { ascending: false });
+
+  if (error) {
+    return sendError(res, 500, error.message);
+  }
+  res.json(data);
+});
+
 app.listen(PORT, () => {
   console.log(`DispatchAI backend listening at http://localhost:${PORT}`);
 });
