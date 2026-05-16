@@ -32,6 +32,7 @@ values (
   '44444444-4444-4444-4444-444444444444',
   '11111111-1111-1111-1111-111111111111',
   'incident-triage',
+  'completed',
   '{"caller_description":"Chest pain and shortness of breath","location":"123 Main St","severity":"High"}',
   '{"recommendation":"Dispatch Engine 7 and Medic 12","report_summary":"Initial triage completed."}',
   '[{"step":"extract","message":"Parsed caller details"},{"step":"plan","message":"Selected units to dispatch"}]',
