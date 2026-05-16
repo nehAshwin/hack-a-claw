@@ -20,6 +20,23 @@ function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function toggleCollapsiblePanel(panelId) {
+  const panel = document.getElementById(panelId);
+  if (!panel) return;
+
+  const collapsed = panel.classList.toggle('collapsed');
+  const btn = panel.querySelector('.panel-toggle');
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.textContent = collapsed ? '▸' : '▾';
+    btn.title = collapsed ? 'Expand panel' : 'Collapse panel';
+  }
+
+  if (panelId === 'event-panel') {
+    document.querySelector('.main')?.classList.toggle('event-panel-collapsed', collapsed);
+  }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // STATE MANAGEMENT
 // ═════════════════════════════════════════════════════════════════════════════
