@@ -48,6 +48,7 @@ let scenarioTimers = [];
 let actionIdCounter = 0;
 let pendingActions = 0;
 let unitCount = 0;
+let reportEditMode = false;
 
 // Narrative typing
 let narrativeTarget = '';
@@ -227,6 +228,15 @@ function renderReport() {
   if (emptyEl) emptyEl.remove();
   if (!report.incidentNum) return;
 
+  // Show edit button when report has content
+  const editBtn = document.getElementById('edit-report-btn');
+  if (editBtn) editBtn.style.display = 'inline-block';
+
+  if (reportEditMode) {
+    renderReportEdit(body);
+    return;
+  }
+
   const unitsHtml = report.units.length
     ? report.units
         .map(
@@ -332,6 +342,93 @@ function typeNarrative(fullText, onDone) {
     setTimeout(step, speed);
   }
   step();
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// REPORT EDIT MODE
+// ═════════════════════════════════════════════════════════════════════════════
+
+function renderReportEdit(body) {
+  const suspectsValue = report.suspects.join('\n');
+  const unitsValue = report.units.map(u => `${u.name} - ${u.status}`).join('\n');
+
+  body.innerHTML = `
+<div class="rpt-divider">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</div>
+<div class="rpt-field" style="margin:2px 0;"><span class="rpt-key">  INCIDENT REPORT</span><span class="rpt-val purple">${esc(report.incidentNum)}</span></div>
+<div class="rpt-divider">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</div>
+<div class="rpt-field"><span class="rpt-key">  TIME RECEIVED</span><input type="text" id="edit-timeReceived" value="${esc(report.timeReceived)}" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:2px 6px;font-family:monospace;font-size:11px;width:150px;"></div>
+<div class="rpt-field"><span class="rpt-key">  INCIDENT TYPE</span><input type="text" id="edit-type" value="${esc(report.type)}" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:2px 6px;font-family:monospace;font-size:11px;width:200px;"></div>
+<div class="rpt-field"><span class="rpt-key">  LOCATION</span><input type="text" id="edit-location" value="${esc(report.location)}" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:2px 6px;font-family:monospace;font-size:11px;width:200px;"></div>
+<div class="rpt-field"><span class="rpt-key">  PRIORITY</span><input type="text" id="edit-priority" value="${esc(report.priority)}" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:2px 6px;font-family:monospace;font-size:11px;width:150px;"></div>
+<div class="rpt-field"><span class="rpt-key">  CALLER</span><input type="text" id="edit-caller" value="${esc(report.caller)}" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:2px 6px;font-family:monospace;font-size:11px;width:200px;"></div>
+<div class="rpt-divider" style="margin-top:4px;">─────────────────────────────────────────────</div>
+<div class="rpt-section">  UNITS RESPONDING</div>
+<div style="padding:4px 2px 0 2px;"><textarea id="edit-units" rows="3" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:4px 6px;font-family:monospace;font-size:11px;width:100%;resize:vertical;">${esc(unitsValue)}</textarea></div>
+<div class="rpt-divider" style="margin-top:4px;">─────────────────────────────────────────────</div>
+<div class="rpt-section">  SUSPECT DESCRIPTIONS</div>
+<div style="padding:4px 2px 0 2px;"><textarea id="edit-suspects" rows="3" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:4px 6px;font-family:monospace;font-size:11px;width:100%;resize:vertical;">${esc(suspectsValue)}</textarea></div>
+<div class="rpt-divider" style="margin-top:4px;">─────────────────────────────────────────────</div>
+<div class="rpt-section">  NARRATIVE</div>
+<div style="padding:4px 2px 0 2px;"><textarea id="edit-narrative" rows="8" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:4px 6px;font-family:monospace;font-size:11px;width:100%;resize:vertical;white-space:pre-wrap;">${esc(report.narrative)}</textarea></div>
+<div class="rpt-divider" style="margin-top:6px;">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</div>`;
+}
+
+function toggleReportEditMode() {
+  reportEditMode = !reportEditMode;
+  const editBtn = document.getElementById('edit-report-btn');
+  const saveBtn = document.getElementById('save-report-btn');
+  const cancelBtn = document.getElementById('cancel-report-btn');
+
+  if (reportEditMode) {
+    editBtn.style.display = 'none';
+    saveBtn.style.display = 'inline-block';
+    cancelBtn.style.display = 'inline-block';
+  } else {
+    editBtn.style.display = 'inline-block';
+    saveBtn.style.display = 'none';
+    cancelBtn.style.display = 'none';
+  }
+  renderReport();
+}
+
+function saveReportEdit() {
+  report.timeReceived = document.getElementById('edit-timeReceived').value;
+  report.type = document.getElementById('edit-type').value;
+  report.location = document.getElementById('edit-location').value;
+  report.priority = document.getElementById('edit-priority').value;
+  report.caller = document.getElementById('edit-caller').value;
+  report.narrative = document.getElementById('edit-narrative').value;
+
+  const unitsText = document.getElementById('edit-units').value;
+  report.units = unitsText.split('\n').filter(line => line.trim()).map(line => {
+    const parts = line.split(' - ');
+    return { name: parts[0] || line, status: parts[1] || 'Unknown', cls: 'green' };
+  });
+
+  const suspectsText = document.getElementById('edit-suspects').value;
+  report.suspects = suspectsText.split('\n').filter(line => line.trim());
+
+  reportEditMode = false;
+  const editBtn = document.getElementById('edit-report-btn');
+  const saveBtn = document.getElementById('save-report-btn');
+  const cancelBtn = document.getElementById('cancel-report-btn');
+  editBtn.style.display = 'inline-block';
+  saveBtn.style.display = 'none';
+  cancelBtn.style.display = 'none';
+
+  renderReport();
+}
+
+function cancelReportEdit() {
+  reportEditMode = false;
+  const editBtn = document.getElementById('edit-report-btn');
+  const saveBtn = document.getElementById('save-report-btn');
+  const cancelBtn = document.getElementById('cancel-report-btn');
+  editBtn.style.display = 'inline-block';
+  saveBtn.style.display = 'none';
+  cancelBtn.style.display = 'none';
+
+  renderReport();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

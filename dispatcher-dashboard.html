@@ -427,6 +427,9 @@
         <span>AI-Generated Incident Report</span>
         <div class="panel-header-actions">
           <span id="rpt-status" style="font-size:9px;color:var(--muted);">WAITING</span>
+          <button type="button" class="header-btn" id="edit-report-btn" onclick="toggleReportEditMode()" style="padding:2px 8px;font-size:9px;display:none;">✎ Edit</button>
+          <button type="button" class="header-btn" id="save-report-btn" onclick="saveReportEdit()" style="padding:2px 8px;font-size:9px;display:none;border-color:var(--success);color:var(--success);">✓ Save</button>
+          <button type="button" class="header-btn" id="cancel-report-btn" onclick="cancelReportEdit()" style="padding:2px 8px;font-size:9px;display:none;border-color:var(--danger);color:var(--danger);">✗ Cancel</button>
           <button type="button" class="panel-toggle" aria-expanded="true" aria-controls="report-panel-body" title="Collapse panel" onclick="toggleCollapsiblePanel('report-panel')">▾</button>
         </div>
       </div>
