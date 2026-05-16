@@ -75,3 +75,22 @@ create policy "Audit logs: allow authenticated insertion" on audit_logs
 
 create policy "Audit logs: allow users to read own audit rows" on audit_logs
   for select using (user_id = auth.uid() or has_role('admin'));
+
+-- Workflow runs table RLS
+alter table workflow_runs enable row level security;
+
+create policy "Workflow runs: allow insert by incident owner or supervisor" on workflow_runs
+  for insert with check (
+    exists (
+      select 1 from incidents
+      where id = incident_id and (created_by = auth.uid() or has_role('supervisor') or has_role('admin'))
+    )
+  );
+
+create policy "Workflow runs: allow select by incident owner or supervisor" on workflow_runs
+  for select using (
+    exists (
+      select 1 from incidents
+      where id = incident_id and (created_by = auth.uid() or has_role('supervisor') or has_role('admin'))
+    )
+  );

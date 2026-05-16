@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DispatchAI — Workflows</title>
+<style>body{font-family:system-ui,Segoe UI,Arial;background:#0d1117;color:#e6edf3;padding:18px}input,button{padding:8px;margin:6px 0}</style>
+</head>
+<body>
+<h2>Workflow runs</h2>
+<label>Incident ID: <input id="incident" placeholder="Incident ID" value="44444444-4444-4444-4444-444444444444" size="36"></label>
+<button id="btn">Fetch runs</button>
+<pre id="out" style="background:#0d1b27;padding:12px;border:1px solid #24303a;max-height:60vh;overflow:auto"></pre>
+<script>
+const out = document.getElementById('out');
+const btn = document.getElementById('btn');
+btn.onclick = async () => {
+  out.textContent = 'Loading...';
+  const id = document.getElementById('incident').value.trim();
+  try {
+    const res = await fetch(`/api/incidents/${id}/workflows`);
+    if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+    const data = await res.json();
+    out.textContent = JSON.stringify(data, null, 2);
+  } catch (e) {
+    out.textContent = 'Error: ' + e.message;
+  }
+}
+</script>
+</body>
+</html>
