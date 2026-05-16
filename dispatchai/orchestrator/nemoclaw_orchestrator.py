@@ -79,7 +79,11 @@ class EventBus:
         }
 
         # Audit log (NemoClaw guardrail visibility for judges)
-        self._message_log.append({"ts": envelope["timestamp"], "topic": topic})
+        self._message_log.append({
+            "ts": envelope["timestamp"],
+            "topic": topic,
+            "incident_id": envelope["incident_id"],
+        })
         log.debug("[bus] %s → %s", topic, str(data)[:100])
 
         # Fan out to all topic subscribers

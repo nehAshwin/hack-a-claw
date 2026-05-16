@@ -13,7 +13,7 @@ capability in a full ReAct (Reason → Act → Observe) loop:
   5. Super returns final reasoning summary
   6. Agent publishes dispatch.confirmed
 
-Subscribes to:  triage.update + location.confirmed (waits for BOTH)
+Subscribes to:  triage.update + (location.confirmed or location.updated) (waits for BOTH)
 Publishes to:   dispatch.confirmed
                 supervisor.alert (if competing critical incidents or no units available)
 """
@@ -99,7 +99,7 @@ _TOOL_EXECUTORS = {
 
 class DispatchAgent:
     """
-    Waits for both triage.update and location.confirmed before dispatching.
+    Waits for both triage.update and a location signal before dispatching.
     Implements the full ReAct tool-calling loop with Super 120B.
     """
 
@@ -115,7 +115,8 @@ class DispatchAgent:
     async def run(self) -> None:
         self._running = True
         triage_q   = self.bus.subscribe("triage.update")
-        location_q = self.bus.subscribe("location.confirmed")
+        location_confirmed_q = self.bus.subscribe("location.confirmed")
+        location_updated_q = self.bus.subscribe("location.updated")
         log.info("[dispatch] agent started for incident %s", self.incident_id)
 
         # Collect events until we have both triage + location
@@ -133,9 +134,22 @@ class DispatchAgent:
         async def _collect_location():
             while self._running:
                 try:
-                    ev = await asyncio.wait_for(location_q.get(), timeout=1.0)
+                    confirm_task = asyncio.create_task(location_confirmed_q.get())
+                    update_task = asyncio.create_task(location_updated_q.get())
+                    done, pending = await asyncio.wait(
+                        {confirm_task, update_task},
+                        timeout=1.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for p in pending:
+                        p.cancel()
+                    if not done:
+                        continue
+                    ev = next(iter(done)).result()
                     if ev.get("incident_id") == self.incident_id:
-                        self._location = ev
+                        # Prefer higher-confidence location updates.
+                        if self._location is None or ev.get("confidence", 0) >= self._location.get("confidence", 0):
+                            self._location = ev
                 except asyncio.TimeoutError:
                     continue
 

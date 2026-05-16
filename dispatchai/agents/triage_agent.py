@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 
 from nim.nim_client import nim_complete
@@ -47,6 +48,84 @@ No preamble, no explanation, no markdown.
 
 # Minimum confidence to dispatch without supervisor escalation
 MIN_CONFIDENCE = 0.60
+TRIAGE_MIN_INTERVAL_SECONDS = float(os.getenv("TRIAGE_MIN_INTERVAL_SECONDS", "1.0"))
+
+
+def _parse_model_json(result: str | dict) -> dict | None:
+    if isinstance(result, dict):
+        return result
+    if not isinstance(result, str):
+        return None
+
+    raw = result.strip()
+    if not raw:
+        return None
+
+    # Strip markdown fences if the model emits them despite instructions.
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        if raw.lower().startswith("json"):
+            raw = raw[4:].strip()
+
+    try:
+        return json.loads(raw)
+    except Exception:
+        pass
+
+    # Fallback: extract the largest JSON object-like slice.
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        try:
+            return json.loads(raw[start : end + 1])
+        except Exception:
+            return None
+    return None
+
+
+def _heuristic_triage(transcript: str) -> dict:
+    text = transcript.lower()
+
+    emergency_type = "OTHER"
+    sub_type = "UNKNOWN"
+    severity = "MEDIUM"
+    immediate_danger = False
+    confidence = 0.62
+
+    if any(k in text for k in ("not breathing", "no pulse", "unconscious", "collapsed", "cardiac")):
+        emergency_type = "MEDICAL"
+        sub_type = "CARDIAC_ARREST"
+        severity = "CRITICAL"
+        immediate_danger = True
+        confidence = 0.88
+    elif any(k in text for k in ("fire", "smoke", "burning", "flames")):
+        emergency_type = "FIRE"
+        sub_type = "STRUCTURE_FIRE"
+        severity = "CRITICAL"
+        immediate_danger = True
+        confidence = 0.84
+    elif any(k in text for k in ("gun", "armed", "robbery", "assault", "weapon", "shoot")):
+        emergency_type = "CRIME"
+        sub_type = "ARMED_ROBBERY"
+        severity = "CRITICAL"
+        immediate_danger = True
+        confidence = 0.82
+    elif any(k in text for k in ("crash", "accident", "collision", "highway", "vehicle")):
+        emergency_type = "TRAFFIC"
+        sub_type = "MVA"
+        severity = "HIGH"
+        immediate_danger = True
+        confidence = 0.76
+
+    return {
+        "emergency_type": emergency_type,
+        "sub_type": sub_type,
+        "severity": severity,
+        "persons_involved": None,
+        "immediate_danger": immediate_danger,
+        "confidence": confidence,
+        "_fallback": True,
+    }
 
 
 class TriageAgent:
@@ -60,6 +139,7 @@ class TriageAgent:
         self.incident_id = incident_id
         self._transcript_history: list[str] = []
         self._last_triage: dict | None = None
+        self._last_inference_at = 0.0
         self._running = False
 
     async def run(self) -> None:
@@ -76,7 +156,17 @@ class TriageAgent:
             if chunk.get("incident_id") != self.incident_id:
                 continue
 
-            self._transcript_history.append(chunk.get("text", ""))
+            chunk_text = chunk.get("text", "")
+            if not isinstance(chunk_text, str):
+                try:
+                    chunk_text = json.dumps(chunk_text)
+                except Exception:
+                    chunk_text = str(chunk_text)
+            self._transcript_history.append(chunk_text)
+            now = time.time()
+            if (now - self._last_inference_at) < TRIAGE_MIN_INTERVAL_SECONDS:
+                continue
+            self._last_inference_at = now
             result = await self._classify()
             if result:
                 self._last_triage = result
@@ -110,10 +200,14 @@ class TriageAgent:
                 response_format={"type": "json_object"},
                 agent_hint="triage",
             )
-            return json.loads(result) if isinstance(result, str) else result
+            parsed = _parse_model_json(result)
+            if parsed:
+                return parsed
+            log.warning("[triage] model returned non-JSON payload, using heuristic fallback")
+            return _heuristic_triage(full_transcript)
         except Exception as e:
             log.error("[triage] classification error: %s", e)
-            return None
+            return _heuristic_triage(full_transcript)
 
     @property
     def latest(self) -> dict | None:

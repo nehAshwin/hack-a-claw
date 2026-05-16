@@ -16,6 +16,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+<<<<<<< Updated upstream
+=======
+import os
+>>>>>>> Stashed changes
 import re
 import time
 
@@ -43,8 +47,63 @@ If no address or location is mentioned: {"raw_mention": null, "confidence": 0.0}
 No preamble, no explanation, no markdown.
 """
 
+<<<<<<< Updated upstream
 LOCATION_CONFIRM_THRESHOLD = 0.70
+=======
+LOCATION_CONFIRM_THRESHOLD = 0.80
+LOCATION_UPDATE_THRESHOLD = 0.55
+>>>>>>> Stashed changes
 LOCATION_TIMEOUT_SECONDS   = 45
+LOCATION_MIN_INTERVAL_SECONDS = float(os.getenv("LOCATION_MIN_INTERVAL_SECONDS", "1.2"))
+
+def _parse_model_json(result: str | dict) -> dict | None:
+    if isinstance(result, dict):
+        return result
+    if not isinstance(result, str):
+        return None
+    raw = result.strip()
+    if not raw:
+        return None
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        if raw.lower().startswith("json"):
+            raw = raw[4:].strip()
+    try:
+        return json.loads(raw)
+    except Exception:
+        pass
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        try:
+            return json.loads(raw[start : end + 1])
+        except Exception:
+            return None
+    return None
+
+
+def _heuristic_location(full_transcript: str) -> dict:
+    text = full_transcript.lower()
+
+    for street in STREET_DB:
+        street_name = street["name"]
+        if street_name.lower() in text:
+            num_match = re.search(rf"(\d{{1,5}})\s+{re.escape(street_name.lower())}", text)
+            street_number = num_match.group(1) if num_match else None
+            raw_mention = f"{street_number or ''} {street_name}".strip()
+            return {
+                "raw_mention": raw_mention,
+                "street_number": street_number,
+                "street_name": street_name,
+                "landmark": None,
+                "city": "Santa Cruz",
+                # Keep this high enough so exact street matches can still be confirmed.
+                "confidence": 0.9 if street_number else 0.82,
+                "_fallback": True,
+            }
+
+    return {"raw_mention": None, "confidence": 0.0, "_fallback": True}
+
 
 # Regex fallback when LLM misses an address embedded in noisy ASR text.
 _ADDRESS_RE = re.compile(
@@ -202,6 +261,7 @@ class LocationAgent:
         self._transcript_history: list[str] = []
         self._confirmed_location: dict | None = None
         self._call_start = time.time()
+        self._last_inference_at = 0.0
         self._running = False
 
     async def run(self) -> None:
@@ -221,7 +281,17 @@ class LocationAgent:
             if chunk.get("incident_id") != self.incident_id:
                 continue
 
-            self._transcript_history.append(chunk.get("text", ""))
+            chunk_text = chunk.get("text", "")
+            if not isinstance(chunk_text, str):
+                try:
+                    chunk_text = json.dumps(chunk_text)
+                except Exception:
+                    chunk_text = str(chunk_text)
+            self._transcript_history.append(chunk_text)
+            now = time.time()
+            if (now - self._last_inference_at) < LOCATION_MIN_INTERVAL_SECONDS:
+                continue
+            self._last_inference_at = now
             await self._extract()
 
     async def _extract(self) -> None:
@@ -237,10 +307,17 @@ class LocationAgent:
                 response_format={"type": "json_object"},
                 agent_hint="location",
             )
-            extracted = json.loads(result) if isinstance(result, str) else result
+            extracted = _parse_model_json(result)
+            if not extracted:
+                log.warning("[location] model returned non-JSON payload, using heuristic fallback")
+                extracted = _heuristic_location(full_transcript)
         except Exception as e:
             log.error("[location] extraction error: %s", e)
+<<<<<<< Updated upstream
             extracted = {}
+=======
+            extracted = _heuristic_location(full_transcript)
+>>>>>>> Stashed changes
 
         regex_hit = _regex_extract(full_transcript)
         extracted = _merge_extraction(extracted, regex_hit)
@@ -270,6 +347,11 @@ class LocationAgent:
             extracted["confidence"] * street_match["match_score"],
             0.99,
         )
+        # For fallback extraction with an exact local street match, avoid
+        # under-scoring into "never confirm" territory.
+        if extracted.get("_fallback"):
+            fallback_floor = 0.86 if extracted.get("street_number") else 0.80
+            resolved_confidence = max(resolved_confidence, fallback_floor)
 
         number_part = f"{street_number} " if street_number else ""
         location_event = {
@@ -289,6 +371,15 @@ class LocationAgent:
             topic = "location.updated" if is_update else "location.confirmed"
             await self.bus.publish(topic, location_event)
             log.info("[location] %s: %s (conf=%.2f)", topic, location_event["resolved_address"], resolved_confidence)
+        elif resolved_confidence >= LOCATION_UPDATE_THRESHOLD:
+            # Emit a lower-confidence candidate so downstream dispatch logic can
+            # proceed when caller location is partially understood.
+            await self.bus.publish("location.updated", location_event)
+            log.info(
+                "[location] location.updated candidate: %s (conf=%.2f)",
+                location_event["resolved_address"],
+                resolved_confidence,
+            )
 
     async def _timeout_watchdog(self) -> None:
         """Alert supervisor if no location is confirmed within 45 seconds."""

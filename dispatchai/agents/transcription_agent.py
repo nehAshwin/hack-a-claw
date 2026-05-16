@@ -16,11 +16,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 
 from nim.nim_client import nim_complete
 
 log = logging.getLogger(__name__)
+TRANSCRIPTION_PASSTHROUGH = os.getenv("TRANSCRIPTION_PASSTHROUGH", "false").lower() == "true"
 
 TRANSCRIPTION_SYSTEM = """
 You are a 911 call transcription system.
@@ -58,7 +60,11 @@ class TranscriptionAgent:
 
         while self._running:
             try:
+<<<<<<< Updated upstream
                 raw_msg = await asyncio.wait_for(raw_q.get(), timeout=1.0)
+=======
+                raw_event = await asyncio.wait_for(raw_q.get(), timeout=1.0)
+>>>>>>> Stashed changes
             except asyncio.TimeoutError:
                 # Check for silence (> 10s without input → supervisor alert)
                 if time.time() - self._last_chunk_time > 10:
@@ -69,6 +75,7 @@ class TranscriptionAgent:
                     })
                 continue
 
+<<<<<<< Updated upstream
             if isinstance(raw_msg, dict):
                 if raw_msg.get("incident_id") not in (None, "", self.incident_id):
                     continue
@@ -78,6 +85,20 @@ class TranscriptionAgent:
 
             if not raw_text.strip():
                 continue
+=======
+            if isinstance(raw_event, dict):
+                if raw_event.get("incident_id") != self.incident_id:
+                    continue
+                raw_text = raw_event.get("text", "")
+            else:
+                raw_text = raw_event
+
+            if not isinstance(raw_text, str):
+                try:
+                    raw_text = json.dumps(raw_text)
+                except Exception:
+                    raw_text = str(raw_text)
+>>>>>>> Stashed changes
 
             self._last_chunk_time = time.time()
             self._chunk_counter += 1
@@ -86,6 +107,17 @@ class TranscriptionAgent:
                 await self.bus.publish("transcript.chunk", chunk)
 
     async def _process(self, raw_text: str) -> dict | None:
+        if TRANSCRIPTION_PASSTHROUGH:
+            # Fastest path for live demos: simulator text is already transcript text.
+            return {
+                "chunk_id": self._chunk_counter,
+                "timestamp": time.time(),
+                "text": raw_text,
+                "confidence": 0.92,
+                "incident_id": self.incident_id,
+                "_passthrough": True,
+            }
+
         messages = [
             {"role": "system", "content": TRANSCRIPTION_SYSTEM},
             {"role": "user",   "content": f"Normalize this 911 call audio chunk:\n{raw_text}"},

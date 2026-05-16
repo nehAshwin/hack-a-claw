@@ -119,14 +119,20 @@ class ScribeAgent:
         now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
 
         if topic == "transcript.chunk":
-            self._transcript_chunks.append(event.get("text", ""))
+            chunk_text = event.get("text", "")
+            if not isinstance(chunk_text, str):
+                try:
+                    chunk_text = json.dumps(chunk_text)
+                except Exception:
+                    chunk_text = str(chunk_text)
+            self._transcript_chunks.append(chunk_text)
             # Update caller_description every 3 chunks using Nano
             if len(self._transcript_chunks) % 3 == 0:
                 desc = await self._generate_description()
                 if desc:
                     self.report["caller_description"] = desc
                     updated = True
-            self.report["timeline"].append({"time": now_str, "event": f"Transcript: {event.get('text', '')[:80]}"})
+            self.report["timeline"].append({"time": now_str, "event": f"Transcript: {chunk_text[:80]}"})
             updated = True
 
         elif topic == "triage.update":

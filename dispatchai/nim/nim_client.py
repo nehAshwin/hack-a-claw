@@ -34,16 +34,17 @@ log = logging.getLogger(__name__)
 _ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(dotenv_path=_ENV_PATH, override=False)
 load_dotenv(override=False)
-
+NIM_MAX_TOKENS = int(os.getenv("NIM_MAX_TOKENS", "192"))
+NIM_TIMEOUT_SECONDS = float(os.getenv("NIM_TIMEOUT_SECONDS", "15"))
+NIM_REQUEST_RETRIES = int(os.getenv("NIM_REQUEST_RETRIES", "2"))
 # ── Toggle this to False once NIM containers or API key are available ─────────
 STUB_MODE: bool = os.getenv("NIM_STUB_MODE", "true").lower() != "false"
 
-# If NVIDIA_API_KEY is set, default to NVIDIA's cloud inference endpoint.
-# Otherwise fall back to local NIM container ports.
+# Default to local model runtime on Spark/OpenClaw/Ollama.
+# You can still explicitly point to cloud by setting NIM_*_URL.
 _NVIDIA_API_KEY: str = os.getenv("NVIDIA_API_KEY", "")
-_CLOUD_BASE = "https://integrate.api.nvidia.com/v1"
-_DEFAULT_NANO_URL  = _CLOUD_BASE if _NVIDIA_API_KEY else "http://localhost:8081/v1"
-_DEFAULT_SUPER_URL = _CLOUD_BASE if _NVIDIA_API_KEY else "http://localhost:8082/v1"
+_DEFAULT_NANO_URL  = "http://localhost:11434/v1"
+_DEFAULT_SUPER_URL = "http://localhost:11434/v1"
 
 NIM_ENDPOINTS: dict[str, str] = {
     "nano":  os.getenv("NIM_NANO_URL",  _DEFAULT_NANO_URL),
@@ -53,8 +54,8 @@ NIM_ENDPOINTS: dict[str, str] = {
 # Model name strings sent in the API payload.
 # The cloud API uses the "nvidia/" namespace prefix.
 NIM_MODELS: dict[str, str] = {
-    "nano":  "nvidia/nemotron-3-nano-30b-a3b",
-    "super": "nvidia/nemotron-3-super-120b-a12b",
+    "nano":  os.getenv("NIM_NANO_MODEL", "nemotron3:33b"),
+    "super": os.getenv("NIM_SUPER_MODEL", "nemotron3:33b"),
 }
 
 # ── Stub responses keyed by (model_tier, agent_hint) ─────────────────────────
@@ -171,7 +172,7 @@ async def nim_complete(
     payload: dict = {
         "model": model_name,
         "messages": messages,
-        "max_tokens": 2048,
+        "max_tokens": NIM_MAX_TOKENS,
         "temperature": 0.1,
     }
     if tools:
@@ -184,23 +185,41 @@ async def nim_complete(
     if _NVIDIA_API_KEY:
         headers["Authorization"] = f"Bearer {_NVIDIA_API_KEY}"
 
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(f"{endpoint}/chat/completions", json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+    last_request_error: Exception | None = None
+    for attempt in range(1, NIM_REQUEST_RETRIES + 2):
+        try:
+            async with httpx.AsyncClient(timeout=NIM_TIMEOUT_SECONDS) as client:
+                resp = await client.post(f"{endpoint}/chat/completions", json=payload, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
 
-        choice = data["choices"][0]["message"]
-        if choice.get("tool_calls"):
-            return choice["tool_calls"]
-        return choice.get("content", "")
+            choice = data["choices"][0]["message"]
+            if choice.get("tool_calls"):
+                return choice["tool_calls"]
+            return choice.get("content", "")
+        except httpx.HTTPStatusError as e:
+            # HTTP errors are usually deterministic; don't retry blindly.
+            log.error("NIM HTTP error %s: %s", e.response.status_code, e.response.text)
+            raise
+        except httpx.RequestError as e:
+            last_request_error = e
+            if attempt <= NIM_REQUEST_RETRIES:
+                log.warning(
+                    "NIM request error (%s) attempt %d/%d: %s",
+                    model_tier,
+                    attempt,
+                    NIM_REQUEST_RETRIES + 1,
+                    e,
+                )
+                await asyncio.sleep(0.35 * attempt)
+                continue
+            log.error("NIM connection error (%s): %s. Is the NIM container running?", model_tier, e)
+            raise
 
-    except httpx.HTTPStatusError as e:
-        log.error("NIM HTTP error %s: %s", e.response.status_code, e.response.text)
-        raise
-    except httpx.RequestError as e:
-        log.error("NIM connection error (%s): %s. Is the NIM container running?", model_tier, e)
-        raise
+    # Defensive fallback (should never be reached because we raise above).
+    if last_request_error:
+        raise last_request_error
+    return ""
 
 
 def _stub_response(agent_hint: str, turn: int) -> str | list:
@@ -252,15 +271,24 @@ async def nim_transcribe(audio_bytes: bytes, sample_rate: int = 16_000) -> str:
         return ""
 
     try:
-        auth = riva.Auth(
-            ssl_cert=None,
-            use_ssl=True,
-            uri=nvcf_server,
-            metadata_args=[
-                ["function-id", function_id],
-                ["authorization", f"Bearer {_NVIDIA_API_KEY}"],
-            ],
-        )
+        metadata_args = [
+            ["function-id", function_id],
+            ["authorization", f"Bearer {_NVIDIA_API_KEY}"],
+        ]
+        # nvidia-riva-client constructor signatures vary by version.
+        # Try modern signature first, then fall back.
+        try:
+            auth = riva.Auth(
+                uri=nvcf_server,
+                use_ssl=True,
+                metadata_args=metadata_args,
+            )
+        except TypeError:
+            auth = riva.Auth(
+                nvcf_server,
+                use_ssl=True,
+                metadata_args=metadata_args,
+            )
         asr = riva.ASRService(auth)
         recognition_config = riva.RecognitionConfig(
             encoding=riva.AudioEncoding.LINEAR_PCM,
