@@ -39,7 +39,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from data.seed_units import get_all_units
-from nim.nim_client   import health_check, nim_synthesize, nim_transcribe, STUB_MODE
+from nim.nim_client   import health_check, nim_synthesize, STUB_MODE
 from orchestrator.nemoclaw_orchestrator import orchestrator
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
@@ -237,90 +237,13 @@ async def end_call(req: EndCallRequest):
 class AudioChunkRequest(BaseModel):
     incident_id: str
     text: str
-    speaker: str = "caller"  # caller | dispatch
-
-
-class DispatchDecisionRequest(BaseModel):
-    incident_id: str
-    proposal_id: str | None = None
-
-
-@app.post("/dispatch/approve")
-async def approve_dispatch(req: DispatchDecisionRequest):
-    """Apply a pending dispatch proposal — marks units EN_ROUTE and emits dispatch.confirmed."""
-    try:
-        result = await orchestrator.approve_dispatch(req.incident_id, req.proposal_id)
-        return {"status": "confirmed", **result}
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-
-
-@app.post("/dispatch/deny")
-async def deny_dispatch(req: DispatchDecisionRequest):
-    """Reject a pending dispatch proposal — units stay AVAILABLE."""
-    try:
-        await orchestrator.deny_dispatch(req.incident_id, req.proposal_id)
-        return {"status": "denied", "incident_id": req.incident_id}
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-
-
-@app.get("/sim/scenarios")
-async def list_sim_scenarios():
-    """Scenario IDs from sim/call_simulator (for dashboard scripted playback)."""
-    from sim.scenarios import list_scenario_ids
-
-    return {"scenarios": list_scenario_ids()}
-
-
-@app.get("/sim/scenarios/{scenario_id}")
-async def get_sim_scenario(scenario_id: str):
-    """Return scripted lines: delay_s, speaker, text."""
-    from sim.scenarios import SCENARIOS, script_to_json
-
-    script = SCENARIOS.get(scenario_id)
-    if not script:
-        raise HTTPException(status_code=404, detail=f"Unknown scenario: {scenario_id}")
-    return {"scenario_id": scenario_id, "lines": script_to_json(script)}
-
-
-@app.post("/sim/feed")
-async def sim_feed(req: AudioChunkRequest):
-    """Feed a raw text chunk into a running incident pipeline."""
-    if req.incident_id not in orchestrator.active_incidents:
-        raise HTTPException(status_code=404, detail=f"Incident {req.incident_id} not active")
-    speaker = req.speaker if req.speaker in ("caller", "dispatch") else "caller"
-    await orchestrator.feed_audio_text(req.incident_id, req.text, speaker)
-    return {"status": "ok"}
+    speaker: str | None = None
 
 
 class AsrChunkRequest(BaseModel):
     incident_id: str
     audio_b64: str
-    sample_rate: int = 16_000
-
-
-@app.post("/asr/chunk")
-async def asr_chunk(req: AsrChunkRequest):
-    """
-    Transcribe a browser mic PCM chunk (Parakeet via Riva) and feed the pipeline.
-    Used by frontend micFeed.ts when Start Call is active.
-    """
-    if req.incident_id not in orchestrator.active_incidents:
-        raise HTTPException(status_code=404, detail=f"Incident {req.incident_id} not active")
-    try:
-        audio_bytes = base64.b64decode(req.audio_b64)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid audio_b64 payload")
-    if not audio_bytes:
-        return {"text": "", "fed": False}
-
-    text = await nim_transcribe(audio_bytes, req.sample_rate)
-    fed = False
-    if text.strip():
-        await orchestrator.feed_audio_text(req.incident_id, text.strip())
-        fed = True
-    return {"text": text, "fed": fed}
+    sample_rate: int = 16000
 
 
 class TtsRequest(BaseModel):
@@ -328,16 +251,53 @@ class TtsRequest(BaseModel):
     speaker: str = "caller"  # caller | dispatch
 
 
+@app.post("/sim/feed")
+async def sim_feed(req: AudioChunkRequest):
+    """Feed a raw text chunk into a running incident pipeline."""
+    if req.incident_id not in orchestrator.active_incidents:
+        raise HTTPException(status_code=404, detail=f"Incident {req.incident_id} not active")
+    await orchestrator.feed_audio_text(req.incident_id, req.text, speaker=req.speaker)
+    return {"status": "ok"}
+
+
+@app.post("/asr/chunk")
+async def asr_chunk(req: AsrChunkRequest):
+    """
+    Browser mic chunk -> NVIDIA Parakeet ASR -> incident text feed.
+    Expects 16-bit mono PCM payload in base64.
+    """
+    if req.incident_id not in orchestrator.active_incidents:
+        raise HTTPException(status_code=404, detail=f"Incident {req.incident_id} not active")
+    if not req.audio_b64:
+        raise HTTPException(status_code=400, detail="audio_b64 is required")
+    if req.sample_rate < 8000 or req.sample_rate > 48000:
+        raise HTTPException(status_code=400, detail="sample_rate out of supported bounds (8k-48k)")
+
+    try:
+        audio_bytes = base64.b64decode(req.audio_b64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="audio_b64 is not valid base64")
+
+    if not audio_bytes:
+        return {"status": "ok", "text": "", "fed": False}
+
+    from nim.nim_client import nim_transcribe
+
+    text = (await nim_transcribe(audio_bytes, sample_rate=req.sample_rate)).strip()
+    if not text:
+        return {"status": "ok", "text": "", "fed": False}
+
+    await orchestrator.feed_audio_text(req.incident_id, text, speaker="caller")
+    return {"status": "ok", "text": text, "fed": True}
+
+
 @app.post("/tts/speak")
 async def tts_speak(req: TtsRequest):
     """
-    Neural TTS (NVIDIA Riva). Returns PCM for browser playback.
-    Set NIM_TTS_FUNCTION_ID from build.nvidia.com Riva TTS deploy.
+    Neural TTS (NVIDIA Riva). Returns LINEAR_PCM for browser playback.
     """
-    audio = await nim_synthesize(
-        req.text,
-        req.speaker if req.speaker in ("caller", "dispatch") else "caller",
-    )
+    speaker = req.speaker if req.speaker in ("caller", "dispatch") else "caller"
+    audio = await nim_synthesize(req.text, speaker)
     if not audio:
         raise HTTPException(
             status_code=503,

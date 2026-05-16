@@ -82,11 +82,10 @@ class TranscriptionAgent:
                 if raw_msg.get("incident_id") not in (None, "", self.incident_id):
                     continue
                 raw_text = raw_msg.get("text", "")
-                sp = str(raw_msg.get("speaker", "caller")).lower()
-                if sp in ("caller", "dispatch"):
-                    speaker = sp
+                speaker = str(raw_msg.get("speaker") or "caller").lower()
             else:
                 raw_text = raw_msg
+                speaker = "caller"
 
             if not isinstance(raw_text, str):
                 try:
@@ -101,6 +100,7 @@ class TranscriptionAgent:
             self._chunk_counter += 1
             chunk = await self._process(raw_text, speaker)
             if chunk:
+                chunk["speaker"] = speaker if speaker in {"caller", "dispatch"} else "caller"
                 await self.bus.publish("transcript.chunk", chunk)
 
     async def _process(self, raw_text: str, speaker: str = "caller") -> dict | None:

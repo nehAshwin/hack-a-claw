@@ -98,10 +98,16 @@ class OpenShellRuntimeAdapter:
         elapsed = time.time() - incident["start_time"]
         log.info("[openshell-adapter] incident %s closed after %.1fs", incident_id, elapsed)
 
-    async def feed_audio_text(self, incident_id: str, text: str) -> None:
+    async def feed_audio_text(
+        self,
+        incident_id: str,
+        text: str,
+        speaker: str | None = None,
+    ) -> None:
         await self.bus.publish("raw_audio.text", {
             "incident_id": incident_id,
             "text": text,
+            "speaker": speaker or "caller",
             "timestamp": time.time(),
         })
 

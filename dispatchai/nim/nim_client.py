@@ -39,6 +39,11 @@ NIM_TIMEOUT_SECONDS = float(os.getenv("NIM_TIMEOUT_SECONDS", "15"))
 NIM_REQUEST_RETRIES = int(os.getenv("NIM_REQUEST_RETRIES", "2"))
 # ── Toggle this to False once NIM containers or API key are available ─────────
 STUB_MODE: bool = os.getenv("NIM_STUB_MODE", "true").lower() != "false"
+# ASR can run against NVIDIA cloud independently of LLM stub mode.
+# Keep this false to force real Parakeet ASR when NVIDIA_API_KEY is present.
+ASR_STUB_MODE: bool = os.getenv("NIM_ASR_STUB_MODE", "false").lower() == "true"
+# TTS can also run independently of LLM stub mode.
+TTS_STUB_MODE: bool = os.getenv("NIM_TTS_STUB_MODE", "false").lower() == "true"
 
 # Default to local model runtime on Spark/OpenClaw/Ollama.
 # You can still explicitly point to cloud by setting NIM_*_URL.
@@ -262,7 +267,7 @@ async def nim_transcribe(audio_bytes: bytes, sample_rate: int = 16_000) -> str:
         log.warning("[transcribe] NVIDIA_API_KEY not set — cannot transcribe audio")
         return ""
 
-    if STUB_MODE:
+    if ASR_STUB_MODE:
         await asyncio.sleep(0.05)
         return "My husband collapsed, he's not breathing. We're at 412 Laurel Street in Santa Cruz."
 
@@ -344,25 +349,17 @@ async def nim_transcribe(audio_bytes: bytes, sample_rate: int = 16_000) -> str:
 
 async def nim_synthesize(text: str, speaker: str = "caller") -> bytes | None:
     """
-    Neural TTS via NVIDIA Riva (FastPitch + HiFi-GAN on NVCF or local Riva server).
-
-    Returns 16-bit LINEAR_PCM mono audio bytes, or None to fall back to browser speechSynthesis.
-
-    Env:
-      NIM_TTS_GRPC_SERVER   (default grpc.nvcf.nvidia.com:443)
-      NIM_TTS_FUNCTION_ID   (Riva TTS function on build.nvidia.com)
-      NIM_TTS_VOICE_CALLER  (e.g. English-US.Female-1)
-      NIM_TTS_VOICE_DISPATCH (e.g. English-US.Male-1)
+    Neural TTS via NVIDIA Riva. Returns PCM bytes or None for browser fallback.
     """
     if not text.strip():
         return None
-    if STUB_MODE or not _NVIDIA_API_KEY:
+    if TTS_STUB_MODE or not _NVIDIA_API_KEY:
         return None
 
     nvcf_server = os.getenv("NIM_TTS_GRPC_SERVER", "grpc.nvcf.nvidia.com:443")
     function_id = os.getenv("NIM_TTS_FUNCTION_ID", "")
     if not function_id:
-        log.debug("[tts] NIM_TTS_FUNCTION_ID not set — use browser voices or deploy Riva TTS")
+        log.debug("[tts] NIM_TTS_FUNCTION_ID not set")
         return None
 
     voice = os.getenv(
@@ -385,7 +382,6 @@ async def nim_synthesize(text: str, speaker: str = "caller") -> bytes | None:
             auth = riva.Auth(uri=nvcf_server, use_ssl=True, metadata_args=metadata_args)
         except TypeError:
             auth = riva.Auth(nvcf_server, use_ssl=True, metadata_args=metadata_args)
-
         tts = riva.SpeechSynthesisService(auth)
 
         def _synth() -> bytes:

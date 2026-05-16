@@ -24,7 +24,12 @@ class RuntimeAdapter(Protocol):
     async def end_incident(self, incident_id: str) -> None:
         ...
 
-    async def feed_audio_text(self, incident_id: str, text: str) -> None:
+    async def feed_audio_text(
+        self,
+        incident_id: str,
+        text: str,
+        speaker: str | None = None,
+    ) -> None:
         ...
 
     @property

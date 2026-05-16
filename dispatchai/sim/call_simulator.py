@@ -72,7 +72,7 @@ async def run_scenario(script: list[tuple[float, str, str]], incident_id: str) -
         if i > 0:
             await asyncio.sleep(delay)
         log.info("[%s] %s: %s", incident_id, speaker.upper(), text[:80])
-        await feed_chunk(incident_id, text, speaker)
+        await feed_chunk(incident_id, text, speaker=speaker)
     log.info("[%s] Scenario complete — waiting 5s before ending call", incident_id)
     await asyncio.sleep(5.0)
 

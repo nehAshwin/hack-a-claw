@@ -245,88 +245,11 @@ class NemoclawOrchestrator:
         elapsed = time.time() - incident["start_time"]
         log.info("[orchestrator] incident %s closed after %.1fs", incident_id, elapsed)
 
-    async def _watch_dispatch_proposals(self) -> None:
-        """Keep in-memory copy of dispatch.proposed events for approve/deny API."""
-        q = self.bus.subscribe("dispatch.proposed")
-        while self._running:
-            try:
-                data = await asyncio.wait_for(q.get(), timeout=1.0)
-                iid = data.get("incident_id")
-                if iid:
-                    self._dispatch_proposals[iid] = data
-            except asyncio.TimeoutError:
-                continue
-            except asyncio.CancelledError:
-                break
-
-    def get_dispatch_proposal(
-        self, incident_id: str, proposal_id: str | None = None
-    ) -> dict | None:
-        proposal = self._dispatch_proposals.get(incident_id)
-        if proposal is None:
-            return None
-        if proposal_id and proposal.get("proposal_id") != proposal_id:
-            return None
-        return proposal
-
-    def clear_dispatch_proposal(self, incident_id: str) -> None:
-        self._dispatch_proposals.pop(incident_id, None)
-
-    async def approve_dispatch(
-        self, incident_id: str, proposal_id: str | None = None
-    ) -> dict:
-        """Execute DB dispatch for a pending proposal and publish dispatch.confirmed."""
-        proposal = self.get_dispatch_proposal(incident_id, proposal_id)
-        if not proposal:
-            raise ValueError(f"No pending dispatch proposal for {incident_id}")
-
-        lat = proposal["incident"]["lat"]
-        lng = proposal["incident"]["lng"]
-        dispatched: list[dict] = []
-        for unit in proposal.get("proposed_units", []):
-            result = await dispatch_unit(
-                unit["unit_id"], incident_id, lat, lng
-            )
-            if result.get("unit_id") and not result.get("error"):
-                dispatched.append(result)
-
-        if not dispatched:
-            raise ValueError("No units could be dispatched (unavailable or already assigned)")
-
-        self.clear_dispatch_proposal(incident_id)
-        confirmed = {
-            "incident_id": incident_id,
-            "proposal_id": proposal.get("proposal_id"),
-            "incident":    proposal["incident"],
-            "units":       dispatched,
-            "timestamp":   time.time(),
-        }
-        await self.bus.publish("dispatch.confirmed", confirmed)
-        log.info(
-            "[orchestrator] dispatch approved for %s — %d unit(s) EN_ROUTE",
-            incident_id, len(dispatched),
-        )
-        return confirmed
-
-    async def deny_dispatch(
-        self, incident_id: str, proposal_id: str | None = None
-    ) -> None:
-        """Reject a pending proposal without updating unit status."""
-        proposal = self.get_dispatch_proposal(incident_id, proposal_id)
-        if not proposal:
-            raise ValueError(f"No pending dispatch proposal for {incident_id}")
-
-        self.clear_dispatch_proposal(incident_id)
-        await self.bus.publish("dispatch.denied", {
-            "incident_id":    incident_id,
-            "proposal_id":    proposal.get("proposal_id"),
-            "proposed_units": proposal.get("proposed_units", []),
-            "timestamp":      time.time(),
-        })
-        log.info("[orchestrator] dispatch denied for %s — units not sent", incident_id)
-
     async def feed_audio_text(
-        self, incident_id: str, text: str, speaker: str = "caller"
+        self,
+        incident_id: str,
+        text: str,
+        speaker: str | None = None,
     ) -> None:
         """
         Feed a raw text chunk into the pipeline for a given incident.
@@ -336,7 +259,7 @@ class NemoclawOrchestrator:
         await self.bus.publish("raw_audio.text", {
             "incident_id": incident_id,
             "text":        text,
-            "speaker":     sp,
+            "speaker":     speaker or "caller",
             "timestamp":   time.time(),
         })
 

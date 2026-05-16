@@ -12,6 +12,12 @@ export interface TtsResponse {
   format: string;
 }
 
+function useServerTts(): boolean {
+  const flag = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+    ?.VITE_USE_SERVER_TTS;
+  return flag === '1' || flag === 'true';
+}
+
 export async function checkHealth(): Promise<boolean> {
   try {
     const res = await fetch(`${getApiBase()}/health`, { signal: AbortSignal.timeout(3000) });
@@ -47,6 +53,7 @@ export async function synthesizeSpeech(
   text: string,
   speaker: 'caller' | 'dispatch',
 ): Promise<TtsResponse | null> {
+  if (!useServerTts()) return null;
   try {
     const res = await fetch(ttsUrl(), {
       method: 'POST',
