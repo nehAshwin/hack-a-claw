@@ -294,8 +294,29 @@ class LocationAgent:
             self._last_inference_at = now
             await self._extract()
 
-    async def _try_resolve_and_publish(self, extracted: dict) -> None:
-        """Resolve street DB match and publish location events if thresholds met."""
+    async def _extract(self) -> None:
+        full_transcript = "\n".join(self._transcript_history)
+        messages = [
+            {"role": "system", "content": LOCATION_SYSTEM},
+            {"role": "user",   "content": f"911 call transcript:\n{full_transcript}"},
+        ]
+        try:
+            result = await nim_complete(
+                model_tier="nano",
+                messages=messages,
+                response_format={"type": "json_object"},
+                agent_hint="location",
+            )
+            extracted = _parse_model_json(result)
+            if not extracted:
+                log.warning("[location] model returned non-JSON payload, using heuristic fallback")
+                extracted = _heuristic_location(full_transcript)
+        except Exception as e:
+            log.error("[location] extraction error: %s", e)
+            extracted = _heuristic_location(full_transcript)
+
+        regex_hit = _regex_extract(full_transcript)
+        extracted = _merge_extraction(extracted, regex_hit)
         if not extracted.get("raw_mention") and not extracted.get("street_name"):
             return
         if extracted.get("confidence", 0) < 0.3:

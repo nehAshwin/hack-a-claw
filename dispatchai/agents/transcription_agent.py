@@ -84,7 +84,6 @@ class TranscriptionAgent:
                     raw_text = json.dumps(raw_text)
                 except Exception:
                     raw_text = str(raw_text)
-
             if not raw_text.strip():
                 continue
 
