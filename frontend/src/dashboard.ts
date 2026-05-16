@@ -5,10 +5,10 @@
 
 import {
   supabase,
-  createIncident,
-  updateIncident,
-  createIncidentEvent,
-  createTranscript,
+  createBackendIncident,
+  updateBackendIncident,
+  createBackendIncidentEvent,
+  createBackendTranscript,
   createOrUpdateProfile,
 } from './supabase';
 
@@ -60,7 +60,7 @@ async function initIncidentRecord() {
   await ensureProfile();
   if (currentIncidentId || !report.incidentNum) return;
 
-  const incident = await createIncident({
+  const incident = await createBackendIncident({
     incident_number: report.incidentNum,
     status: 'ACTIVE',
     call_start: new Date().toISOString(),
@@ -91,7 +91,7 @@ async function initIncidentRecord() {
 async function finalizeIncidentRecord() {
   if (!currentIncidentId) return;
 
-  await updateIncident(currentIncidentId, {
+  await updateBackendIncident(currentIncidentId, {
     status: 'RESOLVED',
     call_end: new Date().toISOString(),
     units_dispatched: report.units,
@@ -104,7 +104,7 @@ async function finalizeIncidentRecord() {
 
 async function saveIncidentEvent(phase, html) {
   if (!currentIncidentId) return;
-  await createIncidentEvent({
+  await createBackendIncidentEvent({
     incident_id: currentIncidentId,
     source: phase,
     event_type: phase,
@@ -116,7 +116,7 @@ async function saveIncidentEvent(phase, html) {
 
 async function saveTranscriptRow(speaker, text) {
   if (!currentIncidentId) return;
-  await createTranscript({
+  await createBackendTranscript({
     incident_id: currentIncidentId,
     timestamp: new Date().toISOString(),
     speaker,

@@ -4,6 +4,7 @@ declare global {
   interface ImportMetaEnv {
     VITE_SUPABASE_URL?: string;
     VITE_SUPABASE_ANON_KEY?: string;
+    VITE_BACKEND_URL?: string;
   }
 
   interface ImportMeta {
@@ -13,6 +14,7 @@ declare global {
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL ?? '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY ?? '';
+const backendUrl = import.meta.env.VITE_BACKEND_URL ?? '';
 
 if (!supabaseUrl || !supabaseAnonKey) {
   console.warn(
@@ -113,6 +115,71 @@ export async function createOrUpdateProfile(profile: ProfileRow) {
   }
 
   return data as ProfileRow;
+}
+
+async function getAccessToken(): Promise<string | null> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  return session?.access_token ?? null;
+}
+
+async function backendFetch<T>(path: string, payload: unknown, method = 'POST') {
+  if (!backendUrl) {
+    return null;
+  }
+
+  const accessToken = await getAccessToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  const response = await fetch(`${backendUrl}${path}`, {
+    method,
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    console.warn('[Backend] request failed', response.status, result);
+    return null;
+  }
+
+  return result as T;
+}
+
+export async function createBackendIncident(incident: IncidentRow) {
+  if (!backendUrl) return createIncident(incident);
+  return backendFetch<IncidentRow>('/api/admin/incidents', incident);
+}
+
+export async function updateBackendIncident(
+  id: string,
+  incident: Partial<IncidentRow>,
+) {
+  if (!backendUrl) return updateIncident(id, incident);
+  return backendFetch<IncidentRow>(`/api/admin/incidents/${id}`, incident, 'PATCH');
+}
+
+export async function createBackendIncidentEvent(event: IncidentEventRow) {
+  if (!backendUrl) return createIncidentEvent(event);
+  return backendFetch<IncidentEventRow>(
+    `/api/incidents/${event.incident_id}/events`,
+    event,
+  );
+}
+
+export async function createBackendTranscript(transcript: TranscriptRow) {
+  if (!backendUrl) return createTranscript(transcript);
+  return backendFetch<TranscriptRow>(
+    `/api/incidents/${transcript.incident_id}/transcripts`,
+    transcript,
+  );
 }
 
 export async function createIncident(incident: IncidentRow) {
