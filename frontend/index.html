@@ -6,7 +6,31 @@
   <title>DispatchAI</title>
 </head>
 <body>
+<div id="scanline-overlay" aria-hidden="true"></div>
 
+<main id="app-shell">
+  <section id="view-landing" class="app-view is-active">
+    <div class="landing-grid" aria-hidden="true"></div>
+    <div class="landing-radar" aria-hidden="true"></div>
+    <div class="landing-content">
+      <h1 class="landing-wordmark" aria-label="DISPATCHAI">
+        <span style="--i:0">D</span><span style="--i:1">I</span><span style="--i:2">S</span><span style="--i:3">P</span><span style="--i:4">A</span><span style="--i:5">T</span><span style="--i:6">C</span><span style="--i:7">H</span><span style="--i:8">A</span><span style="--i:9">I</span>
+      </h1>
+      <p class="landing-subtitle">NemoClaw-governed edge reasoning on ASUS Spark</p>
+      <div class="boot-sequence" aria-live="polite">
+        <div class="boot-line" style="--line:0"><span class="boot-tag ok">[ OK ]</span> Initializing edge runtime...</div>
+        <div class="boot-line" style="--line:1"><span class="boot-tag ok">[ OK ]</span> Loading policy pass filters...</div>
+        <div class="boot-line" style="--line:2"><span class="boot-tag ok">[ OK ]</span> Linking ASR + dispatch channels...</div>
+        <div class="boot-line" style="--line:3"><span class="boot-tag ok">[ OK ]</span> Building geospatial route graph...</div>
+        <div class="boot-line" style="--line:4"><span class="boot-tag warn">[ WAIT ]</span> Awaiting incident feed...</div>
+        <div class="boot-line" style="--line:5"><span class="boot-tag ok">[ OK ]</span> Verifying NemoClaw governance state...</div>
+        <div class="boot-line" style="--line:6"><span class="boot-tag ok">[ OK ]</span> Dispatch autonomy subsystem online.</div>
+      </div>
+      <button id="launch-demo-btn" class="launch-demo-btn" type="button">LAUNCH DEMO</button>
+    </div>
+  </section>
+
+  <section id="view-dashboard" class="app-view">
 <!-- ── HEADER ─────────────────────────────────────────────── -->
 <header>
   <div class="header-left">
@@ -15,6 +39,7 @@
   </div>
   <div class="header-right">
     <span id="conn-status" class="conn-status disconnected" title="Backend WebSocket">● OFFLINE</span>
+    <button class="header-btn" id="open-3d-view-btn" type="button">◉ 3D View</button>
     <a class="header-btn" href="/demo?demo=1" id="open-demo-link">✨ Demo Mode</a>
     <button class="header-btn start" id="start-call-btn" type="button">▶ Start Call</button>
     <button class="header-btn stop" id="stop-call-btn" type="button" hidden>■ Stop Call</button>
@@ -89,7 +114,8 @@
       </div>
     </div>
 
-    <div class="dispatch-viz-panel">
+    <div id="dispatch-viz-slot-dashboard">
+    <div class="dispatch-viz-panel" id="dispatch-viz-panel-root">
       <div class="panel-header">
         <span>3D Dispatch Visualization</span>
         <span id="dispatch-viz-status" style="font-size:10px;color:var(--muted);">Awaiting dispatched destination</span>
@@ -144,6 +170,7 @@
         </div>
       </div>
     </div>
+    </div>
 
     <!-- Bottom: AI Incident Report -->
     <div class="report-panel collapsible-panel" id="report-panel">
@@ -177,6 +204,18 @@
   </div>
 
 </div>
+  </section>
+
+  <section id="view-3d" class="app-view">
+    <div class="viz-view-shell">
+      <div class="viz-view-header">
+        <h2>3D Graphical Dispatch View</h2>
+        <button id="back-to-dashboard-btn" class="header-btn" type="button">← Back to Dashboard</button>
+      </div>
+      <div id="dispatch-viz-slot-fullscreen" class="dispatch-viz-slot-fullscreen"></div>
+    </div>
+  </section>
+</main>
 
 <script type="module" src="/src/main.ts"></script>
 </body>

@@ -1,5 +1,5 @@
 // @ts-nocheck — ported from frontend.js; live mode wired via WebSocket
-import { endCall, startCall } from './api';
+import { endCall, startCall, synthesizeSpeech } from './api';
 import { isBrowserMicSupported, startBrowserMic, stopBrowserMic } from './micFeed';
 import {
   setDemoDecision,
@@ -40,6 +40,130 @@ function nowTs() {
 function esc(s) {
   if (!s) return '';
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+const SPEECH_SYNTH_ENABLED = true;
+let callerVoice: SpeechSynthesisVoice | null = null;
+let dispatchVoice: SpeechSynthesisVoice | null = null;
+let speechWarned = false;
+let speechQueue: Promise<void> = Promise.resolve();
+let ttsAudioContext: AudioContext | null = null;
+
+function cleanSpeechText(text: string): string {
+  return text
+    .replace(/\[[^\]]+\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pickVoice(kind: 'caller' | 'dispatch'): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !window.speechSynthesis) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+
+  const findByHint = (hints: string[]): SpeechSynthesisVoice | null => {
+    for (const v of voices) {
+      const tag = `${v.name} ${v.lang}`.toLowerCase();
+      if (hints.some((h) => tag.includes(h))) return v;
+    }
+    return null;
+  };
+
+  if (kind === 'caller') {
+    return (
+      findByHint(['samantha', 'victoria', 'allison', 'female']) ||
+      voices.find((v) => /^en/i.test(v.lang)) ||
+      voices[0] ||
+      null
+    );
+  }
+
+  return (
+    findByHint(['alex', 'daniel', 'fred', 'male']) ||
+    voices.find((v) => /^en/i.test(v.lang)) ||
+    voices[0] ||
+    null
+  );
+}
+
+function refreshSpeechVoices(): void {
+  callerVoice = pickVoice('caller');
+  dispatchVoice = pickVoice('dispatch');
+}
+
+async function playPcmBase64(audioB64: string, sampleRate: number): Promise<void> {
+  if (typeof window === 'undefined' || typeof window.AudioContext === 'undefined') return;
+  if (!ttsAudioContext) ttsAudioContext = new AudioContext();
+  if (ttsAudioContext.state === 'suspended') await ttsAudioContext.resume();
+  const raw = atob(audioB64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const samples = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+  const buffer = ttsAudioContext.createBuffer(1, samples.length, sampleRate);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
+  const source = ttsAudioContext.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ttsAudioContext.destination);
+  await new Promise<void>((resolve) => {
+    source.onended = () => resolve();
+    source.start(0);
+  });
+}
+
+async function speakBrowserLine(speaker: 'caller' | 'dispatch', cleaned: string): Promise<void> {
+  if (typeof window === 'undefined' || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance === 'undefined') return;
+  if (!cleaned) return;
+
+  if (!callerVoice && !dispatchVoice) refreshSpeechVoices();
+
+  await new Promise<void>((resolve) => {
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    utterance.lang = 'en-US';
+    utterance.rate = speaker === 'caller' ? 1.02 : 0.94;
+    utterance.pitch = speaker === 'caller' ? 1.18 : 0.86;
+    utterance.volume = 1.0;
+    utterance.voice = speaker === 'caller' ? callerVoice : dispatchVoice;
+    utterance.onend = () => resolve();
+    utterance.onerror = (ev) => {
+      if (!speechWarned) {
+        speechWarned = true;
+        addEvent('system', `<span class="warn">Speech</span> — browser TTS failed (${esc(String((ev as Event).type || 'unknown'))})`);
+      }
+      resolve();
+    };
+    window.speechSynthesis.resume();
+    window.speechSynthesis.speak(utterance);
+  });
+}
+
+function speakTranscriptLine(speaker: 'caller' | 'dispatch', text: string): void {
+  if (!SPEECH_SYNTH_ENABLED) return;
+  const cleaned = cleanSpeechText(text);
+  if (!cleaned) return;
+  speechQueue = speechQueue
+    .catch(() => {
+      /* keep queue alive */
+    })
+    .then(async () => {
+      const tts = await synthesizeSpeech(cleaned, speaker);
+      if (tts?.audio_b64 && tts.format === 'pcm_s16le') {
+        try {
+          await playPcmBase64(tts.audio_b64, tts.sample_rate);
+          return;
+        } catch {
+          /* fallback to browser voices */
+        }
+      }
+      await speakBrowserLine(speaker, cleaned);
+    });
+}
+
+function warmupSpeechSynthesis(): void {
+  if (typeof window === 'undefined' || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance === 'undefined') return;
+  const u = new SpeechSynthesisUtterance('');
+  u.volume = 0;
+  window.speechSynthesis.speak(u);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -205,6 +329,8 @@ function addTranscript(speaker, text) {
     </div>`;
   feed.appendChild(line);
   feed.scrollTop = feed.scrollHeight;
+  const normalizedSpeaker = speaker === 'dispatch' ? 'dispatch' : 'caller';
+  speakTranscriptLine(normalizedSpeaker, String(text || ''));
 }
 
 function addAiNote(text) {
@@ -824,6 +950,9 @@ export function beginLiveCall(incidentId: string): void {
   if (callIdBadge) callIdBadge.textContent = incidentId;
 
   startTimer();
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    window.speechSynthesis.cancel();
+  }
   setPhase('intake');
   document.getElementById('rpt-status').textContent = 'IN PROGRESS';
   addEvent(
@@ -855,6 +984,9 @@ export function endLiveCallUI(): void {
   stopBrowserMic();
   stopTimer();
   setPhase('close');
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    window.speechSynthesis.cancel();
+  }
   addEvent('close', '<span class="ok">✓ Call ended</span> — report finalized');
   document.getElementById('rpt-status').textContent = 'FILED';
   setDispatchTracking(false);
@@ -894,7 +1026,8 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       // Fresh speech means the silence condition is resolved for now.
       silentAlertAcknowledged = false;
       silentAlertShownThisCall = false;
-      addTranscript('caller', text);
+      const speaker = String(data.speaker || 'caller').toLowerCase() === 'dispatch' ? 'dispatch' : 'caller';
+      addTranscript(speaker, text);
     }
     return;
   }
@@ -923,6 +1056,7 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       `<span class="warn">Triage</span> — ${esc(etype)} / ${esc(sub)} · ${esc(sev)} · conf ${conf}`,
     );
     addAiNote(`Triage: ${typeLabel} [${sev}]`);
+    speakTranscriptLine('dispatch', `Copy. Triage indicates ${typeLabel || 'an incident'}, severity ${sev || 'unknown'}.`);
     return;
   }
 
@@ -937,6 +1071,7 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       setDemoDecision('Location confirmed');
       setDemoNarration(`Incident pinned at ${addr}. Generating the fastest response path.`);
       void setDispatchDestination(addr);
+      speakTranscriptLine('dispatch', `Location confirmed at ${addr}. Dispatching nearest units now.`);
     }
     return;
   }
@@ -966,6 +1101,10 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       'dispatch',
       `<span class="ok">Dispatch confirmed</span> — ${units.length} unit(s)${addr ? ` → ${esc(addr)}` : ''}`,
     );
+    speakTranscriptLine(
+      'dispatch',
+      `${units.length} unit${units.length === 1 ? '' : 's'} dispatched${addr ? ` to ${addr}` : ''}. Stay on the line.`,
+    );
     return;
   }
 
@@ -988,6 +1127,7 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
     );
     const sev = String(data.severity || '').toUpperCase();
     const msg = String(data.message || data.trigger || 'Human review required');
+    speakTranscriptLine('dispatch', `Supervisor alert. ${msg}`);
     setDemoDecision('Supervisor intervention');
     setDemoNarration(msg);
     setDemoPolicyState(sev === 'CRITICAL' ? 'block' : 'warn', `NemoClaw: ${sev || 'warning'} escalation`);
@@ -1027,6 +1167,7 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
 
 async function startLiveSession(): Promise<void> {
   if (!backendAvailable || activeIncidentId) return;
+  warmupSpeechSynthesis();
   resetUI();
   try {
     const incidentId = await startCall();
@@ -1087,6 +1228,10 @@ function bindActionQueueClicks(): void {
 
 /** Initialize dashboard — requires backend for call control. */
 export function initDashboard(): void {
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    refreshSpeechVoices();
+    window.speechSynthesis.onvoiceschanged = refreshSpeechVoices;
+  }
   initDispatchViz();
   const startCallHandler = async () => {
     try {
