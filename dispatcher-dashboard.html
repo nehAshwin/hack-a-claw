@@ -80,45 +80,6 @@
   .header-btn.next { border-color: var(--success); color: var(--success); background: #0d2a0d; display: none; }
   .header-btn.next:hover { background: var(--success); color: #0d1117; }
 
-  /* ── Pipeline ── */
-  .pipeline {
-    display: flex; align-items: center; padding: 10px 24px;
-    background: var(--surface); border-bottom: 1px solid var(--border);
-    overflow-x: auto; flex-shrink: 0; height: 52px;
-  }
-  .pipeline-label {
-    font-size: 9px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase;
-    color: var(--muted); margin-right: 14px; white-space: nowrap;
-  }
-  .phase-box {
-    display: flex; align-items: center; gap: 7px; padding: 5px 13px; border-radius: 6px;
-    font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase;
-    color: var(--muted); border: 1px solid var(--border); background: var(--bg);
-    transition: all 0.4s ease; white-space: nowrap;
-  }
-  .phase-box .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border); flex-shrink: 0; transition: all 0.4s; }
-  .phase-box.done { color: #3c4448; border-color: #22292f; }
-  .phase-box.done .dot { background: #22292f; }
-
-  .phase-box.active-intake    { color: var(--intake);   border-color: var(--intake);   background: #0d1f33; }
-  .phase-box.active-triage    { color: var(--triage);   border-color: var(--triage);   background: #2a1a0d; }
-  .phase-box.active-assign    { color: var(--assign);   border-color: var(--assign);   background: #1a1133; }
-  .phase-box.active-dispatch  { color: var(--dispatch); border-color: var(--dispatch); background: #0d2a0d; }
-  .phase-box.active-enroute   { color: var(--enroute);  border-color: var(--enroute);  background: #0d1a2a; }
-  .phase-box.active-scene     { color: var(--scene);    border-color: var(--scene);    background: #2a220d; }
-  .phase-box.active-close     { color: var(--close);    border-color: var(--close);    background: #1c1c1c; }
-  .phase-box[class*="active-"] .dot { animation: pulseDot 1s infinite; }
-  .phase-box.active-intake   .dot { background: var(--intake);   box-shadow: 0 0 7px var(--intake); }
-  .phase-box.active-triage   .dot { background: var(--triage);   box-shadow: 0 0 7px var(--triage); }
-  .phase-box.active-assign   .dot { background: var(--assign);   box-shadow: 0 0 7px var(--assign); }
-  .phase-box.active-dispatch .dot { background: var(--dispatch); box-shadow: 0 0 7px var(--dispatch); }
-  .phase-box.active-enroute  .dot { background: var(--enroute);  box-shadow: 0 0 7px var(--enroute); }
-  .phase-box.active-scene    .dot { background: var(--scene);    box-shadow: 0 0 7px var(--scene); }
-  .phase-box.active-close    .dot { background: var(--close);    box-shadow: 0 0 7px var(--close); }
-  @keyframes pulseDot { 0%,100%{opacity:1} 50%{opacity:0.25} }
-
-  .arrow { color: var(--muted); font-size: 13px; padding: 0 5px; flex-shrink: 0; }
-
   /* ── Stats bar ── */
   .stats-bar {
     display: grid; grid-template-columns: repeat(6, 1fr);
@@ -371,23 +332,6 @@
   </div>
 </header>
 
-<!-- ── PIPELINE ───────────────────────────────────────────── -->
-<div class="pipeline">
-  <div class="pipeline-label">AI Pipeline</div>
-  <div class="phase-box" id="phase-intake"><span class="dot"></span>Intake</div>
-  <span class="arrow">→</span>
-  <div class="phase-box" id="phase-triage"><span class="dot"></span>Triage</div>
-  <span class="arrow">→</span>
-  <div class="phase-box" id="phase-assign"><span class="dot"></span>Assign</div>
-  <span class="arrow">→</span>
-  <div class="phase-box" id="phase-dispatch"><span class="dot"></span>Dispatch</div>
-  <span class="arrow">→</span>
-  <div class="phase-box" id="phase-enroute"><span class="dot"></span>En Route</div>
-  <span class="arrow">→</span>
-  <div class="phase-box" id="phase-scene"><span class="dot"></span>On Scene</div>
-  <span class="arrow">→</span>
-  <div class="phase-box" id="phase-close"><span class="dot"></span>Close</div>
-</div>
 
 <!-- ── STATS BAR ─────────────────────────────────────────── -->
 <div class="stats-bar">

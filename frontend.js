@@ -24,18 +24,6 @@ function esc(s) {
 // STATE MANAGEMENT
 // ═════════════════════════════════════════════════════════════════════════════
 
-const PHASES = ['intake', 'triage', 'assign', 'dispatch', 'enroute', 'scene', 'close'];
-const PHASE_ORDER = {
-  intake: 0,
-  triage: 1,
-  assign: 2,
-  dispatch: 3,
-  enroute: 4,
-  scene: 5,
-  close: 6,
-};
-
-let currentPhaseIdx = -1;
 let callActive = false;
 let callStartTime = null;
 let durationInterval = null;
@@ -121,18 +109,10 @@ function highlightText(text) {
 // ═════════════════════════════════════════════════════════════════════════════
 
 function setPhase(phase) {
-  const idx = PHASE_ORDER[phase];
-  if (idx === undefined) return;
-  PHASES.forEach((p, i) => {
-    const el = document.getElementById('phase-' + p);
-    if (!el) return;
-    if (i < idx) el.className = 'phase-box done';
-    else if (i === idx) el.className = `phase-box active-${p}`;
-    else el.className = 'phase-box';
-  });
-  currentPhaseIdx = idx;
-  document.getElementById('s-phase').textContent = phase.toUpperCase();
-  document.getElementById('s-phase').className = `stat-value phase-${phase}`;
+  const el = document.getElementById('s-phase');
+  if (!el) return;
+  el.textContent = phase.toUpperCase();
+  el.className = `stat-value phase-${phase}`;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -923,7 +903,6 @@ function resetUI() {
   // Reset state
   (callActive = false),
     (callStartTime = null),
-    (currentPhaseIdx = -1),
     (pendingActions = 0),
     (unitCount = 0),
     (actionIdCounter = 0),
@@ -956,11 +935,6 @@ function resetUI() {
   recLabel.className = 'rec-live off';
   recLabel.innerHTML = '<span class="rec-dot off" id="rec-dot2"></span> STANDBY';
   document.getElementById('next-btn').style.display = 'none';
-
-  // Reset pipeline
-  PHASES.forEach((p) => {
-    document.getElementById('phase-' + p).className = 'phase-box';
-  });
 
   // Reset stats
   document.getElementById('s-incident').textContent = '—';
