@@ -1,6 +1,20 @@
 // @ts-nocheck — ported from frontend.js; live mode wired via WebSocket
 import { endCall, startCall } from './api';
 import { isBrowserMicSupported, startBrowserMic, stopBrowserMic } from './micFeed';
+import {
+  setDemoDecision,
+  setDemoDestination,
+  setDemoIncident,
+  setDemoNarration,
+  setDemoPolicyState,
+  setDemoPhase,
+  setDemoUnits,
+  initDispatchViz,
+  resetDispatchViz,
+  setDispatchDestination,
+  setDispatchTracking,
+  setDispatchUnits,
+} from './dispatchViz';
 // ─────────────────────────────────────────────────────────────────────────────
 // DispatchAI Frontend — Single Call View
 // ─────────────────────────────────────────────────────────────────────────────
@@ -43,6 +57,8 @@ let unitCount = 0;
 let backendAvailable = false;
 let activeIncidentId: string | null = null;
 const seenEscalations = new Set<string>();
+let silentAlertAcknowledged = false;
+let silentAlertShownThisCall = false;
 
 // Narrative typing
 let narrativeTarget = '';
@@ -125,6 +141,7 @@ function setPhase(phase) {
   if (!el) return;
   el.textContent = phase.toUpperCase();
   el.className = `stat-value phase-${phase}`;
+  setDemoPhase(String(phase).toUpperCase());
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -384,6 +401,9 @@ function proposeAction({
   const card = document.createElement('div');
   card.className = 'action-card pending';
   card.id = aid;
+  card.setAttribute('data-action-type', String(type || ''));
+  card.setAttribute('data-action-label', String(label || ''));
+  card.setAttribute('data-action-reason', String(reason || ''));
 
   const detailRows = Object.entries(details)
     .map(
@@ -413,7 +433,6 @@ function proposeAction({
   const timer = setTimeout(() => {
     if (document.getElementById(aid)?.classList.contains('pending')) {
       resolveAction(aid, true, true);
-      if (onApprove) onApprove();
     }
   }, autoDelay);
   actionTimers.push(timer);
@@ -448,6 +467,59 @@ function resolveAction(aid, approved, auto = false) {
   updatePendingCount();
 
   const typeLbl = card.querySelector('.action-type-label')?.textContent || '';
+  const actionType = String(card.getAttribute('data-action-type') || typeLbl);
+  const actionLabel = String(card.getAttribute('data-action-label') || '');
+  const actionReason = String(card.getAttribute('data-action-reason') || '');
+  const lowerLabel = actionLabel.toLowerCase();
+  const lowerReason = actionReason.toLowerCase();
+
+  // Start map tracking immediately on human dispatch approval, before backend confirmation.
+  if (approved) {
+    const combined = `${actionType} ${actionLabel} ${actionReason}`.toLowerCase();
+    const isDispatchApproval =
+      actionType.toUpperCase().includes('DISPATCH') ||
+      combined.includes('dispatch');
+    if (isDispatchApproval) {
+      const statsLocation = String(document.getElementById('s-location')?.textContent || '').trim();
+      const dest = String(report.location || '').trim() || (statsLocation !== '—' ? statsLocation : '');
+      const statsUnits = Number.parseInt(
+        String(document.getElementById('s-units')?.textContent || '0'),
+        10,
+      );
+      const unitEstimate = Number.isFinite(statsUnits) && statsUnits > 0
+        ? statsUnits
+        : report.units.length > 0
+          ? report.units.length
+          : 2;
+      setDispatchUnits(unitEstimate);
+      if (dest) {
+        void setDispatchDestination(dest);
+        setDispatchTracking(true);
+        addEvent(
+          'dispatch',
+          `<span class="ok">Dispatch approved</span> — live tracking started toward ${esc(dest)}`,
+        );
+      } else {
+        setDispatchTracking(false);
+        addEvent(
+          'dispatch',
+          '<span class="warn">Dispatch approved</span> — waiting for confirmed destination',
+        );
+      }
+    }
+  }
+
+  if (actionType.toUpperCase() === 'SUPERVISOR') {
+    const isSilentEscalation =
+      lowerLabel.includes('silent_call') ||
+      lowerLabel.includes('silent') ||
+      lowerReason.includes('call went silent') ||
+      lowerReason.includes('attempt callback');
+    if (isSilentEscalation) {
+      silentAlertAcknowledged = true;
+      addEvent('system', '<span class="ok">Silent-call alert addressed</span> — notifications paused for this call');
+    }
+  }
 
   if (approved && card._onApprove) card._onApprove();
   if (!approved && card._onDeny) card._onDeny();
@@ -565,6 +637,8 @@ function resetUI() {
     (narrativeTyping = false);
   activeIncidentId = null;
   seenEscalations.clear();
+  silentAlertAcknowledged = false;
+  silentAlertShownThisCall = false;
   Object.assign(report, {
     incidentNum: '',
     timeReceived: '',
@@ -612,6 +686,7 @@ function resetUI() {
     '<div id="event-empty">Waiting for call…</div>';
   document.getElementById('rpt-status').textContent = 'WAITING';
   updatePendingCount();
+  resetDispatchViz();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -680,18 +755,27 @@ function applyReportFromBackend(rpt: Record<string, unknown>) {
 function updateCallControlState(): void {
   const startBtn = document.getElementById('start-call-btn');
   const stopBtn = document.getElementById('stop-call-btn');
+  const demoStartBtn = document.getElementById('demo-start-call-btn');
+  const demoStopBtn = document.getElementById('demo-stop-call-btn');
   const inCall = !!activeIncidentId;
 
-  if (startBtn) {
-    startBtn.disabled = !backendAvailable || inCall;
-    startBtn.hidden = inCall;
-    if (!backendAvailable) startBtn.textContent = '▶ Backend Offline';
-    else if (!inCall) startBtn.textContent = '▶ Start Call';
-  }
-  if (stopBtn) {
-    stopBtn.disabled = !backendAvailable || !inCall;
-    stopBtn.hidden = !inCall;
-  }
+  const syncStartButton = (btn: HTMLElement | null, defaultLabel: string, offlineLabel: string) => {
+    if (!btn) return;
+    (btn as HTMLButtonElement).disabled = !backendAvailable || inCall;
+    (btn as HTMLButtonElement).hidden = inCall;
+    if (!backendAvailable) btn.textContent = offlineLabel;
+    else if (!inCall) btn.textContent = defaultLabel;
+  };
+  const syncStopButton = (btn: HTMLElement | null) => {
+    if (!btn) return;
+    (btn as HTMLButtonElement).disabled = !backendAvailable || !inCall;
+    (btn as HTMLButtonElement).hidden = !inCall;
+  };
+
+  syncStartButton(startBtn, '▶ Start Call', '▶ Backend Offline');
+  syncStopButton(stopBtn);
+  syncStartButton(demoStartBtn, '▶ Start Mission', '▶ Backend Offline');
+  syncStopButton(demoStopBtn);
 }
 
 export function setBackendAvailable(available: boolean): void {
@@ -714,6 +798,16 @@ export function setConnectionStatus(status: 'connected' | 'disconnected' | 'erro
 export function beginLiveCall(incidentId: string): void {
   activeIncidentId = incidentId;
   seenEscalations.clear();
+  silentAlertAcknowledged = false;
+  silentAlertShownThisCall = false;
+  setDispatchTracking(false);
+  setDispatchUnits(0);
+  setDemoIncident(incidentId);
+  setDemoUnits('0');
+  setDemoDestination('Awaiting location');
+  setDemoDecision(`Incident ${incidentId}`);
+  setDemoNarration('Incoming emergency call received. Agents are analyzing transcript and location signals.');
+  setDemoPolicyState('pass', 'NemoClaw: monitoring');
 
   report.incidentNum = incidentId;
   report.timeReceived = nowTs();
@@ -748,7 +842,9 @@ export function beginLiveCall(incidentId: string): void {
   } else {
     addEvent(
       'system',
-      '<span class="warn">No browser mic</span> — use Chrome, or run <code>mic_transcriber</code> on Mac',
+      '<span class="info">ASR source: NVIDIA Parakeet cloud</span> — run <code>python -m sim.mic_transcriber --no-start --incident-id '
+      + esc(incidentId)
+      + ' --watch</code> to stream microphone audio',
     );
   }
 
@@ -761,6 +857,11 @@ export function endLiveCallUI(): void {
   setPhase('close');
   addEvent('close', '<span class="ok">✓ Call ended</span> — report finalized');
   document.getElementById('rpt-status').textContent = 'FILED';
+  setDispatchTracking(false);
+  setDemoDecision('Mission complete');
+  setDemoNarration('Incident closed. System standing by for the next call.');
+  setDemoPolicyState('pass', 'NemoClaw: policy pass');
+  setDemoPhase('CLOSE');
   activeIncidentId = null;
   updateCallControlState();
 }
@@ -789,7 +890,12 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
 
   if (topic === 'transcript.chunk') {
     const text = String(data.text || '');
-    if (text) addTranscript('caller', text);
+    if (text) {
+      // Fresh speech means the silence condition is resolved for now.
+      silentAlertAcknowledged = false;
+      silentAlertShownThisCall = false;
+      addTranscript('caller', text);
+    }
     return;
   }
 
@@ -804,6 +910,14 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
     if (typeLabel) setReportField('type', typeLabel);
     if (sev) setReportField('priority', label, priorityClass);
     const conf = data.confidence != null ? `${(Number(data.confidence) * 100).toFixed(0)}%` : '?';
+    const confNum = Number(data.confidence ?? 1);
+    setDemoDecision(`Triage: ${typeLabel || 'Unclassified incident'}`);
+    setDemoNarration(`Severity ${sev || 'unknown'} with ${conf} confidence. Determining dispatch strategy.`);
+    if (Number.isFinite(confNum) && confNum < 0.75) {
+      setDemoPolicyState('warn', 'NemoClaw: confidence gate');
+    } else {
+      setDemoPolicyState('pass', 'NemoClaw: policy pass');
+    }
     addEvent(
       'triage',
       `<span class="warn">Triage</span> — ${esc(etype)} / ${esc(sub)} · ${esc(sev)} · conf ${conf}`,
@@ -820,6 +934,9 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       setStats({ location: addr });
       setReportField('location', addr);
       addEvent('assign', `<span class="info">Location</span> — ${esc(addr)}`);
+      setDemoDecision('Location confirmed');
+      setDemoNarration(`Incident pinned at ${addr}. Generating the fastest response path.`);
+      void setDispatchDestination(addr);
     }
     return;
   }
@@ -828,6 +945,8 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
     setPhase('dispatch');
     const units = (data.units as Record<string, unknown>[]) || [];
     unitCount = units.length;
+    setDispatchUnits(units.length);
+    setDispatchTracking(units.length > 0);
     setStats({ units: units.length, unitsLabel: 'dispatched' });
     for (const u of units) {
       const name = String(u.callsign || u.unit_id || '?');
@@ -837,6 +956,12 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       addUnit(name, eta, 'green');
     }
     const addr = String((data.incident as Record<string, unknown>)?.address || '');
+    if (addr) void setDispatchDestination(addr);
+    setDemoDecision(`Units dispatched: ${units.length}`);
+    setDemoNarration(
+      `${units.length} unit${units.length === 1 ? '' : 's'} en route${addr ? ` to ${addr}` : ''}. Tracking live routes now.`,
+    );
+    setDemoPolicyState('pass', 'NemoClaw: autonomous dispatch');
     addEvent(
       'dispatch',
       `<span class="ok">Dispatch confirmed</span> — ${units.length} unit(s)${addr ? ` → ${esc(addr)}` : ''}`,
@@ -852,11 +977,20 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
   if (topic === 'supervisor.escalation') {
     const alertId = String(data.alert_id || `${topic}-${Date.now()}`);
     if (seenEscalations.has(alertId)) return;
+    const trigger = String(data.trigger || '').toLowerCase();
+    const isSilentCallEscalation = trigger === 'silent_call';
+    if (isSilentCallEscalation && (silentAlertAcknowledged || silentAlertShownThisCall)) return;
     seenEscalations.add(alertId);
+    if (isSilentCallEscalation) silentAlertShownThisCall = true;
     addEvent(
       'triage',
       `<span class="err">Supervisor</span> — ${esc(String(data.message || data.trigger || 'alert'))}`,
     );
+    const sev = String(data.severity || '').toUpperCase();
+    const msg = String(data.message || data.trigger || 'Human review required');
+    setDemoDecision('Supervisor intervention');
+    setDemoNarration(msg);
+    setDemoPolicyState(sev === 'CRITICAL' ? 'block' : 'warn', `NemoClaw: ${sev || 'warning'} escalation`);
     if (data.requires_human_decision) {
       proposeAction({
         type: 'SUPERVISOR',
@@ -867,16 +1001,26 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
         },
         reason: String(data.suggested_action || data.message || ''),
         autoDelay: 600000,
-        onApprove: () =>
-          addEvent('dispatch', '<span class="ok">Escalation acknowledged</span> by dispatcher'),
-        onDeny: () =>
-          addEvent('dispatch', '<span class="warn">Escalation dismissed</span> by dispatcher'),
+        onApprove: () => {
+          addEvent('dispatch', '<span class="ok">Escalation acknowledged</span> by dispatcher');
+          setDemoPolicyState('pass', 'NemoClaw: human-approved');
+          setDemoNarration('Human dispatcher approved supervisor recommendation. Continuing autonomous execution.');
+        },
+        onDeny: () => {
+          addEvent('dispatch', '<span class="warn">Escalation dismissed</span> by dispatcher');
+          setDemoPolicyState('warn', 'NemoClaw: override requested');
+          setDemoNarration('Human dispatcher overrode the recommendation. System adjusting to operator command.');
+        },
       });
     }
     return;
   }
 
   if (topic === 'supervisor.alert') {
+    const trigger = String(data.trigger || '').toLowerCase();
+    const isSilentCallEscalation = trigger === 'silent_call';
+    if (isSilentCallEscalation && (silentAlertAcknowledged || silentAlertShownThisCall)) return;
+    if (isSilentCallEscalation) silentAlertShownThisCall = true;
     addEvent('triage', `<span class="warn">Supervisor alert</span> — ${esc(String(data.trigger || ''))}`);
   }
 }
@@ -943,18 +1087,23 @@ function bindActionQueueClicks(): void {
 
 /** Initialize dashboard — requires backend for call control. */
 export function initDashboard(): void {
-  document.getElementById('start-call-btn')?.addEventListener('click', async () => {
+  initDispatchViz();
+  const startCallHandler = async () => {
     try {
       await startLiveSession();
     } catch {
       /* error surfaced in event feed */
     }
-  });
+  };
+  document.getElementById('start-call-btn')?.addEventListener('click', startCallHandler);
+  document.getElementById('demo-start-call-btn')?.addEventListener('click', startCallHandler);
 
-  document.getElementById('stop-call-btn')?.addEventListener('click', async () => {
+  const stopCallHandler = async () => {
     if (!activeIncidentId) return;
     await endLiveSession();
-  });
+  };
+  document.getElementById('stop-call-btn')?.addEventListener('click', stopCallHandler);
+  document.getElementById('demo-stop-call-btn')?.addEventListener('click', stopCallHandler);
 
   updateCallControlState();
 
@@ -968,8 +1117,6 @@ export function initDashboard(): void {
   bindActionQueueClicks();
   initReportInlineEdit();
 
-  const micHint = isBrowserMicSupported()
-    ? 'click <b>Start Call</b> and allow microphone access'
-    : 'use Chrome for browser mic, or run <code>mic_transcriber</code> on Mac';
+  const micHint = 'NVIDIA Parakeet cloud ASR only — run <code>python -m sim.mic_transcriber --watch</code> on Mac';
   addEvent('system', `<span class="ok">◈ DispatchAI ready</span> — ${micHint}`);
 }

@@ -188,6 +188,7 @@ async def test_dispatch_agent_confirms_dispatch(seeded_db):
         assert event["incident_id"] == inc_id
         assert "incident" in event
         assert "units" in event
+        assert len(event["units"]) >= 2
     finally:
         agent.stop()
         task.cancel()

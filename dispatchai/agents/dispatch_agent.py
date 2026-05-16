@@ -194,6 +194,14 @@ class DispatchAgent:
             log.warning("[dispatch] LLM dispatched no units — using rule-based fallback")
             dispatched_units = await self._fallback_dispatch(triage, location)
 
+        # Demo UX guarantee: try to show at least two moving units in the dashboard.
+        if len(dispatched_units) < 2:
+            dispatched_units = await self._ensure_min_demo_units(
+                dispatched_units=dispatched_units,
+                location=location,
+                min_units=2,
+            )
+
         if not dispatched_units:
             log.error("[dispatch] no units dispatched — escalating to supervisor")
             await self.bus.publish("supervisor.alert", {
@@ -220,6 +228,43 @@ class DispatchAgent:
         }
         await self.bus.publish("dispatch.confirmed", event)
         log.info("[dispatch] ✓ confirmed: %d units dispatched to %s", len(dispatched_units), location["resolved_address"])
+
+    async def _ensure_min_demo_units(
+        self,
+        dispatched_units: list[dict],
+        location: dict,
+        min_units: int,
+    ) -> list[dict]:
+        """Best-effort top-up so demo dispatch has at least `min_units` units."""
+        if len(dispatched_units) >= min_units:
+            return dispatched_units
+
+        lat = location["lat"]
+        lng = location["lng"]
+        already_dispatched = {u.get("unit_id") for u in dispatched_units}
+
+        # Pull nearest available units across all types and dispatch until target is met.
+        available = await get_available_units("ALL", lat, lng, max_results=12)
+        for candidate in available:
+            unit_id = candidate.get("unit_id")
+            if not unit_id or unit_id in already_dispatched:
+                continue
+
+            result = await dispatch_unit(unit_id, self.incident_id, lat, lng)
+            if result.get("unit_id"):
+                dispatched_units.append(result)
+                already_dispatched.add(unit_id)
+                log.info("[dispatch] demo top-up dispatched %s", unit_id)
+                if len(dispatched_units) >= min_units:
+                    break
+
+        if len(dispatched_units) < min_units:
+            log.warning(
+                "[dispatch] demo top-up reached only %d/%d unit(s); availability is limited",
+                len(dispatched_units),
+                min_units,
+            )
+        return dispatched_units
 
     async def _react_loop(self, triage: dict, location: dict) -> list[dict]:
         """

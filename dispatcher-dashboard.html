@@ -3,7 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<<<<<<< Updated upstream
 <title>DispatchAI</title>
+=======
+<title>DispatchAI — Single Call View</title>
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+>>>>>>> Stashed changes
 <style>
   :root {
     --bg: #0d1117;
@@ -336,11 +341,49 @@
   }
 
   /* ── RIGHT: Agent Feed ── */
+<<<<<<< Updated upstream
   .right-panel {
     display: flex; flex-direction: column; overflow: hidden;
     min-width: 0; transition: width 0.2s ease;
   }
   #event-feed { flex: 1; overflow-y: auto; min-height: 0; width: 100%; }
+=======
+  .right-panel { display: flex; flex-direction: column; overflow: hidden; }
+  .map3d-wrap {
+    position: relative;
+    height: 270px;
+    border-bottom: 1px solid var(--border);
+    background: radial-gradient(120% 120% at 50% 0%, #162237 0%, #0d1117 65%);
+  }
+  #map-3d-view {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .map3d-overlay {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .map3d-chip {
+    background: rgba(13, 17, 23, 0.84);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 7px;
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
+  .map3d-chip .hot { color: var(--danger); font-weight: 700; }
+  .map3d-chip .ok { color: var(--success); font-weight: 700; }
+  #event-feed { flex: 1; overflow-y: auto; min-height: 0; }
+>>>>>>> Stashed changes
   #event-empty { padding: 28px 14px; color: var(--muted); text-align: center; font-size: 12px; }
 
   .event-row {
@@ -472,6 +515,7 @@
   </div>
 
   <!-- RIGHT: Agent Event Feed -->
+<<<<<<< Updated upstream
   <div class="right-panel collapsible-panel" id="event-panel">
     <div class="panel-header">
       <span class="panel-title">Agent Event Feed</span>
@@ -481,11 +525,1211 @@
       <div id="event-feed">
         <div id="event-empty">Waiting for call…</div>
       </div>
+=======
+  <div class="right-panel">
+    <div class="panel-header">3D Dispatch Map</div>
+    <div class="map3d-wrap">
+      <div id="map-3d-view"></div>
+      <div class="map3d-overlay">
+        <div class="map3d-chip">Target: <span id="map-target-label">Awaiting incident</span></div>
+        <div class="map3d-chip"><span id="map-status"><span class="hot">STANDBY</span></span></div>
+      </div>
+    </div>
+    <div class="panel-header">Agent Event Feed</div>
+    <div id="event-feed">
+      <div id="event-empty">Waiting for call…</div>
+>>>>>>> Stashed changes
     </div>
   </div>
 
 </div>
 
+<<<<<<< Updated upstream
 <script src="frontend.js"></script>
+=======
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script>
+// ─────────────────────────────────────────────────────────────────────────────
+// Utilities
+// ─────────────────────────────────────────────────────────────────────────────
+function pad2(n) { return String(n).padStart(2,'0'); }
+function nowTs() {
+  const d = new Date();
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function esc(s) {
+  if (!s) return '';
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// State
+// ─────────────────────────────────────────────────────────────────────────────
+const PHASES = ['intake','triage','assign','dispatch','enroute','scene','close'];
+const PHASE_ORDER = { intake:0, triage:1, assign:2, dispatch:3, enroute:4, scene:5, close:6 };
+let currentPhaseIdx = -1;
+let callActive = false;
+let callStartTime = null;
+let durationInterval = null;
+let scenarioTimers = [];
+let actionIdCounter = 0;
+let pendingActions = 0;
+let unitCount = 0;
+let mapAnimFrame = null;
+
+const mapState = {
+  map: null,
+  ready: false,
+  active: false,
+  distress: { lng: -122.0308, lat: 36.9741, label: 'Awaiting incident' },
+  units: [],
+  routeFeatures: [],
+  pointFeatures: [],
+  sceneFeatures: [],
+  lastFrameAt: 0,
+};
+
+// Narrative typing
+let narrativeTarget = '';
+let narrativeDisplay = '';
+let narrativeTyping = false;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Keyword highlighting for transcription
+// ─────────────────────────────────────────────────────────────────────────────
+const KW_DANGER = ['armed','gun','guns','weapon','weapons','robbery','robbing','shooting','shot','shots','knife','hostage'];
+const KW_WARN   = ['running','fleeing','fled','north','south','east','west','leaving','coming out','escape'];
+const KW_LOC    = ['oak street','pharmacy','1425','main street','intersection'];
+const KW_INFO   = ['two','three','four','male','female','red hoodie','black jacket','description'];
+
+function highlightText(text) {
+  let out = esc(text);
+  // Order matters: longer phrases first
+  const rules = [
+    ...KW_LOC.map(k => ({ re: new RegExp(`(${k})`, 'gi'), cls: 'kw-loc' })),
+    ...KW_DANGER.map(k => ({ re: new RegExp(`\\b(${k}\\w*)\\b`, 'gi'), cls: 'kw-danger' })),
+    ...KW_WARN.map(k => ({ re: new RegExp(`(${k})`, 'gi'), cls: 'kw-warn' })),
+    ...KW_INFO.map(k => ({ re: new RegExp(`(${k})`, 'gi'), cls: 'kw-info' })),
+  ];
+  rules.forEach(({ re, cls }) => {
+    out = out.replace(re, `<span class="${cls}">$1</span>`);
+  });
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pipeline
+// ─────────────────────────────────────────────────────────────────────────────
+function setPhase(phase) {
+  const idx = PHASE_ORDER[phase];
+  if (idx === undefined) return;
+  PHASES.forEach((p, i) => {
+    const el = document.getElementById('phase-' + p);
+    if (!el) return;
+    if (i < idx) el.className = 'phase-box done';
+    else if (i === idx) el.className = `phase-box active-${p}`;
+    else el.className = 'phase-box';
+  });
+  currentPhaseIdx = idx;
+  document.getElementById('s-phase').textContent = phase.toUpperCase();
+  document.getElementById('s-phase').className = `stat-value phase-${phase}`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3D Dispatch Map (MapLibre + live tracking)
+// ─────────────────────────────────────────────────────────────────────────────
+function initDispatchMap() {
+  const container = document.getElementById('map-3d-view');
+  if (!container) return;
+  if (!window.maplibregl) {
+    document.getElementById('map-status').innerHTML = '<span class="hot">MAP LIBRARY MISSING</span>';
+    return;
+  }
+
+  mapState.map = new maplibregl.Map({
+    container: 'map-3d-view',
+    style: 'https://demotiles.maplibre.org/style.json',
+    center: [mapState.distress.lng, mapState.distress.lat],
+    zoom: 14.6,
+    pitch: 63,
+    bearing: -20,
+    antialias: true,
+  });
+
+  mapState.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+
+  mapState.map.on('load', () => {
+    mapState.ready = true;
+
+    loadSantaCruzBuildings();
+    initTrackingSources();
+    upsertDistressPoint(mapState.distress.lng, mapState.distress.lat);
+    renderTrackingSources();
+  });
+}
+
+async function loadSantaCruzBuildings() {
+  if (!mapState.map || !mapState.ready) return;
+  const center = mapState.distress;
+  const aroundMeters = 1200;
+  const query = `
+    [out:json][timeout:25];
+    (
+      way["building"](around:${aroundMeters},${center.lat},${center.lng});
+      relation["building"](around:${aroundMeters},${center.lat},${center.lng});
+    );
+    out body;
+    >;
+    out skel qt;
+  `;
+
+  try {
+    const response = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      body: query,
+    });
+    const overpass = await response.json();
+    const geojson = overpassToGeoJSON(overpass);
+
+    mapState.map.addSource('real-buildings', {
+      type: 'geojson',
+      data: geojson,
+    });
+  } catch (error) {
+    // If Overpass fails, keep map usable with a local fallback block.
+    mapState.map.addSource('real-buildings', {
+      type: 'geojson',
+      data: {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: { height: 90, min_height: 0 },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [[
+              [center.lng - 0.0007, center.lat - 0.0005],
+              [center.lng + 0.0007, center.lat - 0.0005],
+              [center.lng + 0.0007, center.lat + 0.0005],
+              [center.lng - 0.0007, center.lat + 0.0005],
+              [center.lng - 0.0007, center.lat - 0.0005],
+            ]],
+          },
+        }],
+      },
+    });
+    document.getElementById('map-status').innerHTML = '<span class="hot">BUILDING DATA DEGRADED</span>';
+    console.warn("Overpass building fetch failed:", error);
+  }
+
+  mapState.map.addLayer({
+    id: 'real-buildings-3d',
+    type: 'fill-extrusion',
+    source: 'real-buildings',
+    paint: {
+      'fill-extrusion-color': [
+        'interpolate',
+        ['linear'],
+        ['get', 'height'],
+        10, '#3f5f7d',
+        60, '#4d7294',
+        140, '#6b94bb',
+      ],
+      'fill-extrusion-height': ['get', 'height'],
+      'fill-extrusion-base': ['get', 'min_height'],
+      'fill-extrusion-opacity': 0.88,
+    },
+  });
+}
+
+function parseHeightMeters(tags) {
+  const raw = tags?.height;
+  if (!raw) return null;
+  const parsed = parseFloat(String(raw).replace(/[^\d.]/g, ""));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseMinHeightMeters(tags) {
+  const raw = tags?.min_height;
+  if (!raw) return 0;
+  const parsed = parseFloat(String(raw).replace(/[^\d.]/g, ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function overpassToGeoJSON(data) {
+  const elements = data?.elements || [];
+  const nodes = new Map();
+  const ways = new Map();
+
+  elements.forEach((el) => {
+    if (el.type === "node") {
+      nodes.set(el.id, [el.lon, el.lat]);
+    } else if (el.type === "way") {
+      ways.set(el.id, el);
+    }
+  });
+
+  const features = [];
+
+  function wayToPolygonCoords(way) {
+    if (!Array.isArray(way.nodes) || way.nodes.length < 4) return null;
+    const coords = way.nodes.map((nid) => nodes.get(nid)).filter(Boolean);
+    if (coords.length < 4) return null;
+    const first = coords[0];
+    const last = coords[coords.length - 1];
+    if (first[0] !== last[0] || first[1] !== last[1]) coords.push([first[0], first[1]]);
+    return [coords];
+  }
+
+  elements.forEach((el) => {
+    if (el.type === "way" && el.tags?.building) {
+      const poly = wayToPolygonCoords(el);
+      if (!poly) return;
+      const levelGuess = parseFloat(el.tags["building:levels"] || "0");
+      const h = parseHeightMeters(el.tags) || (Number.isFinite(levelGuess) && levelGuess > 0 ? levelGuess * 4 : 38);
+      // Boost heights so buildings read clearly in demo visuals.
+      const boostedHeight = Math.min(220, Math.max(24, h * 1.6));
+      const minH = parseMinHeightMeters(el.tags);
+      features.push({
+        type: "Feature",
+        properties: { height: boostedHeight, min_height: minH },
+        geometry: { type: "Polygon", coordinates: poly },
+      });
+    }
+  });
+
+  // Relation support (multipolygon buildings)
+  elements.forEach((el) => {
+    if (el.type !== "relation" || !el.tags?.building || !Array.isArray(el.members)) return;
+    const outers = [];
+    el.members.forEach((m) => {
+      if (m.type === "way" && m.role === "outer") {
+        const way = ways.get(m.ref);
+        if (!way) return;
+        const poly = wayToPolygonCoords(way);
+        if (poly) outers.push(poly[0]);
+      }
+    });
+    if (!outers.length) return;
+    const levelGuess = parseFloat(el.tags["building:levels"] || "0");
+    const h = parseHeightMeters(el.tags) || (Number.isFinite(levelGuess) && levelGuess > 0 ? levelGuess * 4 : 46);
+    const boostedHeight = Math.min(240, Math.max(28, h * 1.65));
+    const minH = parseMinHeightMeters(el.tags);
+    features.push({
+      type: "Feature",
+      properties: { height: boostedHeight, min_height: minH },
+      geometry: { type: "Polygon", coordinates: [outers[0]] },
+    });
+  });
+
+  return { type: "FeatureCollection", features };
+}
+
+function initTrackingSources() {
+  if (!mapState.map || !mapState.ready) return;
+  mapState.map.addSource('incident-point', {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: [] },
+  });
+  mapState.map.addLayer({
+    id: 'incident-point-layer',
+    type: 'circle',
+    source: 'incident-point',
+    paint: {
+      'circle-color': '#f85149',
+      'circle-radius': 7,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': '#ffd5d5',
+      'circle-opacity': 0.95,
+    },
+  });
+
+  mapState.map.addSource('unit-routes', {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: [] },
+  });
+  mapState.map.addLayer({
+    id: 'unit-route-layer',
+    type: 'line',
+    source: 'unit-routes',
+    paint: {
+      'line-color': '#ff6b6b',
+      'line-width': 4,
+      'line-opacity': 0.7,
+    },
+  });
+
+  mapState.map.addSource('unit-points', {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: [] },
+  });
+  mapState.map.addLayer({
+    id: 'unit-point-layer',
+    type: 'circle',
+    source: 'unit-points',
+    paint: {
+      'circle-color': '#ff3b3b',
+      'circle-radius': 6,
+      'circle-stroke-color': '#ffe3e3',
+      'circle-stroke-width': 1.5,
+    },
+  });
+
+  mapState.map.addLayer({
+    id: 'unit-label-layer',
+    type: 'symbol',
+    source: 'unit-points',
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-font': ['Open Sans Regular'],
+      'text-size': 11,
+      'text-offset': [0, -1.4],
+      'text-anchor': 'bottom',
+    },
+    paint: {
+      'text-color': '#ffd9d9',
+      'text-halo-color': '#0d1117',
+      'text-halo-width': 1,
+    },
+  });
+}
+
+function upsertDistressPoint(lng, lat) {
+  if (!mapState.map || !mapState.ready) return;
+  const src = mapState.map.getSource('incident-point');
+  if (!src) return;
+  src.setData({
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      properties: { kind: 'distress' },
+      geometry: { type: 'Point', coordinates: [lng, lat] },
+    }],
+  });
+}
+
+function createRouteCoords(from, to, arcFactor = 0.002) {
+  const midLng = (from.lng + to.lng) / 2 + arcFactor;
+  const midLat = (from.lat + to.lat) / 2 + arcFactor * 0.35;
+  return [
+    [from.lng, from.lat],
+    [midLng, midLat],
+    [to.lng, to.lat],
+  ];
+}
+
+function interpolateRoute(routeCoords, t) {
+  const p0 = routeCoords[0];
+  const p1 = routeCoords[1];
+  const p2 = routeCoords[2];
+  const u = Math.max(0, Math.min(1, t));
+  const x = (1 - u) * (1 - u) * p0[0] + 2 * (1 - u) * u * p1[0] + u * u * p2[0];
+  const y = (1 - u) * (1 - u) * p0[1] + 2 * (1 - u) * u * p1[1] + u * u * p2[1];
+  return [x, y];
+}
+
+function renderTrackingSources() {
+  if (!mapState.map || !mapState.ready) return;
+  const routeSource = mapState.map.getSource('unit-routes');
+  const pointSource = mapState.map.getSource('unit-points');
+  if (!routeSource || !pointSource) return;
+
+  mapState.routeFeatures = mapState.units.map((u) => ({
+    type: 'Feature',
+    properties: { unit: u.label },
+    geometry: { type: 'LineString', coordinates: u.route },
+  }));
+  mapState.pointFeatures = mapState.units.map((u) => ({
+    type: 'Feature',
+    properties: { label: u.label },
+    geometry: { type: 'Point', coordinates: [u.current.lng, u.current.lat] },
+  }));
+
+  routeSource.setData({ type: 'FeatureCollection', features: mapState.routeFeatures });
+  pointSource.setData({ type: 'FeatureCollection', features: mapState.pointFeatures });
+}
+
+function animateUnitTracking(timestamp) {
+  const dt = mapState.lastFrameAt ? (timestamp - mapState.lastFrameAt) / 1000 : 0.016;
+  mapState.lastFrameAt = timestamp;
+
+  if (mapState.active) {
+    mapState.units.forEach((u) => {
+      if (u.arrived) return;
+      u.progress = Math.min(1, u.progress + dt * u.speed);
+      const [lng, lat] = interpolateRoute(u.route, u.progress);
+      u.current.lng = lng;
+      u.current.lat = lat;
+      if (u.progress >= 1) u.arrived = true;
+    });
+    renderTrackingSources();
+  }
+
+  mapAnimFrame = requestAnimationFrame(animateUnitTracking);
+}
+
+function startDispatchVisualization(locationLabel) {
+  mapState.distress = {
+    lng: -122.0308,
+    lat: 36.9741,
+    label: locationLabel || 'Incident location',
+  };
+  const incident = { lng: mapState.distress.lng, lat: mapState.distress.lat };
+  mapState.units = [
+    {
+      label: 'ALPHA-2',
+      current: { lng: -122.0448, lat: 36.9665 },
+      progress: 0,
+      speed: 0.18,
+      arrived: false,
+      route: createRouteCoords({ lng: -122.0448, lat: 36.9665 }, incident, 0.0014),
+    },
+    {
+      label: 'BRAVO-3',
+      current: { lng: -122.0168, lat: 36.9618 },
+      progress: 0,
+      speed: 0.16,
+      arrived: false,
+      route: createRouteCoords({ lng: -122.0168, lat: 36.9618 }, incident, -0.0012),
+    },
+  ];
+  mapState.active = true;
+  mapState.lastFrameAt = 0;
+  document.getElementById('map-target-label').textContent = locationLabel || 'Incident location';
+  document.getElementById('map-status').innerHTML = '<span class="hot">EN ROUTE</span>';
+  if (mapState.map && mapState.ready) {
+    upsertDistressPoint(mapState.distress.lng, mapState.distress.lat);
+    renderTrackingSources();
+    mapState.map.easeTo({
+      center: [mapState.distress.lng, mapState.distress.lat],
+      zoom: 15.2,
+      pitch: 66,
+      bearing: -24,
+      duration: 1200,
+    });
+  }
+}
+
+function markMapUnitOnScene(unitLabel) {
+  const u = mapState.units.find((x) => x.label === unitLabel);
+  if (u) {
+    u.arrived = true;
+    u.progress = 1;
+    u.current.lng = mapState.distress.lng;
+    u.current.lat = mapState.distress.lat;
+    renderTrackingSources();
+  }
+  if (mapState.units.length && mapState.units.every((x) => x.arrived)) {
+    mapState.active = false;
+    document.getElementById('map-status').innerHTML = '<span class="ok">ON SCENE</span>';
+  }
+}
+
+function resetDispatchVisualization() {
+  mapState.active = false;
+  mapState.units = [];
+  mapState.distress = { lng: -122.0308, lat: 36.9741, label: 'Awaiting incident' };
+  mapState.lastFrameAt = 0;
+  document.getElementById('map-target-label').textContent = 'Awaiting incident';
+  document.getElementById('map-status').innerHTML = '<span class="hot">STANDBY</span>';
+  if (mapState.map && mapState.ready) {
+    upsertDistressPoint(mapState.distress.lng, mapState.distress.lat);
+    renderTrackingSources();
+    mapState.map.easeTo({
+      center: [mapState.distress.lng, mapState.distress.lat],
+      zoom: 14.6,
+      pitch: 63,
+      bearing: -20,
+      duration: 900,
+    });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Event feed
+// ─────────────────────────────────────────────────────────────────────────────
+function addEvent(phase, html) {
+  const feed = document.getElementById('event-feed');
+  const empty = document.getElementById('event-empty');
+  if (empty) empty.remove();
+
+  const row = document.createElement('div');
+  row.className = 'event-row';
+  row.innerHTML = `
+    <span class="event-ts">${nowTs()}</span>
+    <span class="event-phase phase-${phase}">${phase}</span>
+    <span class="event-desc">${html}</span>`;
+  row.style.background = '#0d1f30';
+  feed.insertBefore(row, feed.firstChild);
+  setTimeout(() => { row.style.transition = 'background 1.4s'; row.style.background = ''; }, 60);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Transcription
+// ─────────────────────────────────────────────────────────────────────────────
+function callOffset() {
+  if (!callStartTime) return '0:00';
+  const s = Math.floor((Date.now() - callStartTime) / 1000);
+  return `${Math.floor(s/60)}:${pad2(s%60)}`;
+}
+
+function addTranscript(speaker, text) {
+  const feed = document.getElementById('transcript-feed');
+  const empty = document.getElementById('transcript-empty');
+  if (empty) empty.remove();
+
+  const line = document.createElement('div');
+  line.className = 'tx-line';
+  line.innerHTML = `
+    <span class="tx-offset">${callOffset()}</span>
+    <div class="tx-bubble ${speaker}">
+      <div class="tx-speaker">${speaker === 'caller' ? '📞 Caller' : '🎙 Dispatch'}</div>
+      <div class="tx-text">${highlightText(text)}</div>
+    </div>`;
+  feed.appendChild(line);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function addAiNote(text) {
+  const feed = document.getElementById('transcript-feed');
+  const note = document.createElement('div');
+  note.className = 'tx-ai-note';
+  note.innerHTML = `AI: ${esc(text)}`;
+  feed.appendChild(note);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Incident Report
+// ─────────────────────────────────────────────────────────────────────────────
+const report = {
+  incidentNum: '',
+  timeReceived: '',
+  type: '',
+  location: '',
+  priority: '',
+  priorityClass: '',
+  caller: '',
+  units: [],
+  suspects: [],
+  narrative: '',
+};
+
+function renderReport() {
+  const body = document.getElementById('report-body');
+  const emptyEl = body.querySelector('.rpt-empty');
+  if (emptyEl) emptyEl.remove();
+  if (!report.incidentNum) return;
+
+  const unitsHtml = report.units.length
+    ? report.units.map(u => `  <div class="rpt-field" style="padding-left:130px;"><span class="rpt-val ${u.cls}">▶ ${esc(u.name)}</span><span class="rpt-val" style="margin-left:12px;color:var(--muted);">${esc(u.status)}</span></div>`).join('')
+    : '<div class="rpt-field"><span class="rpt-key"></span><span class="rpt-val" style="color:var(--muted);">Assigning…</span></div>';
+
+  const suspectsHtml = report.suspects.length
+    ? report.suspects.map((s, i) => `  <div class="rpt-field" style="padding-left:130px;"><span class="rpt-val">#${i+1}  ${esc(s)}</span></div>`).join('')
+    : '';
+
+  const cursorHtml = narrativeTyping ? '<span class="rpt-cursor"></span>' : '';
+
+  body.innerHTML = `
+<div class="rpt-divider">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</div>
+<div class="rpt-field" style="margin:2px 0;"><span class="rpt-key">  INCIDENT REPORT</span><span class="rpt-val purple">${esc(report.incidentNum)}</span></div>
+<div class="rpt-divider">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</div>
+${report.timeReceived ? `<div class="rpt-field"><span class="rpt-key">  TIME RECEIVED</span><span class="rpt-val">${esc(report.timeReceived)}</span></div>` : ''}
+${report.type        ? `<div class="rpt-field"><span class="rpt-key">  INCIDENT TYPE</span><span class="rpt-val">${esc(report.type)}</span></div>` : ''}
+${report.location    ? `<div class="rpt-field"><span class="rpt-key">  LOCATION</span><span class="rpt-val blue">${esc(report.location)}</span></div>` : ''}
+${report.priority    ? `<div class="rpt-field"><span class="rpt-key">  PRIORITY</span><span class="rpt-val ${report.priorityClass}">${esc(report.priority)}</span></div>` : ''}
+${report.caller      ? `<div class="rpt-field"><span class="rpt-key">  CALLER</span><span class="rpt-val">${esc(report.caller)}</span></div>` : ''}
+${report.units.length ? `
+<div class="rpt-divider" style="margin-top:4px;">─────────────────────────────────────────────</div>
+<div class="rpt-section">  UNITS RESPONDING</div>
+${unitsHtml}` : ''}
+${report.suspects.length ? `
+<div class="rpt-divider" style="margin-top:4px;">─────────────────────────────────────────────</div>
+<div class="rpt-section">  SUSPECT DESCRIPTIONS</div>
+${suspectsHtml}` : ''}
+${report.narrative ? `
+<div class="rpt-divider" style="margin-top:4px;">─────────────────────────────────────────────</div>
+<div class="rpt-section">  NARRATIVE</div>
+<div style="padding:4px 2px 0 2px; color:var(--text); line-height:1.7; white-space:pre-wrap;">${esc(report.narrative)}${cursorHtml}</div>` : ''}
+<div class="rpt-divider" style="margin-top:6px;">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</div>`;
+}
+
+function setReportField(field, value, cls) {
+  report[field] = value;
+  if (cls) report[field + 'Class'] = cls;
+  renderReport();
+}
+
+function addUnit(name, status, cls) {
+  report.units.push({ name, status, cls: cls || 'green' });
+  renderReport();
+}
+
+function updateUnit(name, status, cls) {
+  const u = report.units.find(u => u.name === name);
+  if (u) { u.status = status; if (cls) u.cls = cls; renderReport(); }
+}
+
+function addSuspect(desc) {
+  report.suspects.push(desc);
+  renderReport();
+}
+
+// Typing animation for narrative
+function typeNarrative(fullText, onDone) {
+  narrativeTarget = fullText;
+  narrativeDisplay = '';
+  narrativeTyping = true;
+  report.narrative = '';
+  renderReport();
+
+  let i = 0;
+  const speed = 28; // ms per char
+  function step() {
+    if (i >= fullText.length) {
+      narrativeTyping = false;
+      report.narrative = fullText;
+      renderReport();
+      if (onDone) onDone();
+      return;
+    }
+    const chunk = Math.min(3, fullText.length - i); // type a few chars at a time
+    report.narrative += fullText.slice(i, i + chunk);
+    i += chunk;
+    renderReport();
+    const body = document.getElementById('report-body');
+    body.scrollTop = body.scrollHeight;
+    setTimeout(step, speed);
+  }
+  step();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Action Cards
+// ─────────────────────────────────────────────────────────────────────────────
+function proposeAction({ id, type, label, details, reason, autoDelay, onApprove, onDeny }) {
+  actionIdCounter++;
+  const aid = `act-${actionIdCounter}`;
+  pendingActions++;
+  updatePendingCount();
+
+  const empty = document.getElementById('action-queue-empty');
+  if (empty) empty.remove();
+
+  const card = document.createElement('div');
+  card.className = 'action-card pending';
+  card.id = aid;
+
+  const detailRows = Object.entries(details).map(([k, v]) =>
+    `<div class="ad-row"><span class="ad-key">${esc(k)}</span><span class="ad-val ${v.cls || ''}">${esc(v.val)}</span></div>`
+  ).join('');
+
+  card.innerHTML = `
+    <div class="action-card-header">
+      <span class="action-type-label">${esc(type)}</span>
+      <span class="action-status-badge pending" id="${aid}-badge">PENDING</span>
+    </div>
+    <div class="action-countdown-bar">
+      <div class="action-countdown-fill" id="${aid}-fill" style="animation-duration:${autoDelay/1000}s;"></div>
+    </div>
+    <div class="action-details">${detailRows}</div>
+    <div class="action-reason">${esc(reason)}</div>
+    <div class="action-btns" id="${aid}-btns">
+      <button class="btn-approve" onclick="resolveAction('${aid}', true)">✓ Approve</button>
+      <button class="btn-deny"    onclick="resolveAction('${aid}', false)">✗ Deny</button>
+    </div>`;
+
+  document.getElementById('action-queue').prepend(card);
+
+  // Auto-approve after delay
+  const timer = setTimeout(() => {
+    if (document.getElementById(aid)?.classList.contains('pending')) {
+      resolveAction(aid, true, true);
+      if (onApprove) onApprove();
+    }
+  }, autoDelay);
+  scenarioTimers.push(timer);
+
+  // Store callbacks on card element
+  card._onApprove = onApprove;
+  card._onDeny    = onDeny;
+
+  showToast('warn', `⏸ Action Pending — ${type}`, label);
+}
+
+function resolveAction(aid, approved, auto = false) {
+  const card = document.getElementById(aid);
+  if (!card || !card.classList.contains('pending')) return;
+
+  card.classList.remove('pending');
+  card.classList.add(approved ? 'approved' : 'denied');
+
+  const badge = document.getElementById(aid + '-badge');
+  if (badge) {
+    badge.className = `action-status-badge ${approved ? 'approved' : 'denied'}`;
+    badge.textContent = approved ? (auto ? 'AUTO-APPROVED' : 'APPROVED') : 'DENIED';
+  }
+
+  const btns = document.getElementById(aid + '-btns');
+  if (btns) btns.remove();
+
+  const fill = document.getElementById(aid + '-fill');
+  if (fill) fill.style.animationPlayState = 'paused';
+
+  pendingActions = Math.max(0, pendingActions - 1);
+  updatePendingCount();
+
+  // Add to decision history
+  const histSection = document.getElementById('decision-history-section');
+  histSection.style.display = '';
+  const hist = document.getElementById('decision-history');
+  const row = document.createElement('div');
+  row.className = 'decision-row';
+  const typeLbl = card.querySelector('.action-type-label')?.textContent || '';
+  row.innerHTML = `
+    <span class="dec-icon">${approved ? '✓' : '✗'}</span>
+    <span class="dec-label"><strong>${esc(typeLbl)}</strong> — ${approved ? 'approved' : 'denied'}</span>
+    <span class="dec-ts">${nowTs()}</span>`;
+  hist.prepend(row);
+
+  if (approved && card._onApprove) card._onApprove();
+  if (!approved && card._onDeny)   card._onDeny();
+
+  showToast(
+    approved ? 'success' : 'err',
+    approved ? `✓ ${typeLbl} Approved` : `✗ ${typeLbl} Denied`,
+    auto ? 'Auto-approved after timeout' : 'Dispatcher decision recorded'
+  );
+}
+
+function updatePendingCount() {
+  const el = document.getElementById('pending-count');
+  el.textContent = pendingActions > 0 ? `${pendingActions} pending` : '';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Stats
+// ─────────────────────────────────────────────────────────────────────────────
+function setStats({ incident, priority, priorityClass, type, location, units, unitsLabel }) {
+  if (incident !== undefined) document.getElementById('s-incident').textContent = incident;
+  if (priority !== undefined) {
+    const el = document.getElementById('s-priority');
+    el.textContent = priority;
+    el.className = 'stat-value ' + (priorityClass || 'red');
+    document.getElementById('s-priority-sub').textContent = {
+      'P1': 'immediate response', 'P2': 'urgent', 'P3': 'standard', 'P4': 'low priority'
+    }[priority] || 'awaiting triage';
+  }
+  if (type !== undefined) document.getElementById('s-type').textContent = type;
+  if (location !== undefined) document.getElementById('s-location').textContent = location;
+  if (units !== undefined) {
+    document.getElementById('s-units').textContent = units;
+    document.getElementById('s-units-sub').textContent = unitsLabel || 'responding';
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Call timer
+// ─────────────────────────────────────────────────────────────────────────────
+function startTimer() {
+  callStartTime = Date.now();
+  callActive = true;
+  const dot1 = document.getElementById('rec-dot');
+  const dot2 = document.getElementById('rec-dot2');
+  const label = document.getElementById('rec-label');
+  const dur   = document.getElementById('call-duration');
+  dot1.classList.remove('off'); dot2.classList.remove('off');
+  label.className = 'rec-live'; label.innerHTML = '<span class="rec-dot" id="rec-dot2"></span> LIVE';
+  dur.classList.remove('inactive');
+  durationInterval = setInterval(() => {
+    const s = Math.floor((Date.now() - callStartTime) / 1000);
+    dur.textContent = `${pad2(Math.floor(s/60))}:${pad2(s%60)}`;
+  }, 1000);
+}
+
+function stopTimer() {
+  clearInterval(durationInterval);
+  document.getElementById('rec-dot').classList.add('off');
+  document.getElementById('rec-label').className = 'rec-live off';
+  document.getElementById('rec-label').innerHTML = '<span class="rec-dot off"></span> ENDED';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Toast
+// ─────────────────────────────────────────────────────────────────────────────
+function showToast(type, title, body) {
+  const c = document.getElementById('toast-container');
+  const t = document.createElement('div');
+  t.className = `toast ${type}`;
+  t.innerHTML = `<div class="toast-title">${title}</div><div>${esc(body)}</div>`;
+  c.appendChild(t);
+  setTimeout(() => t.remove(), 5100);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scenario
+// ─────────────────────────────────────────────────────────────────────────────
+function S(ms, fn) {
+  scenarioTimers.push(setTimeout(fn, ms));
+}
+
+function runScenario() {
+  const INC = 'INC-2847';
+  const LOC  = '1425 Oak Street';
+  const TYPE = 'Armed Robbery';
+
+  // Init report skeleton
+  report.incidentNum  = INC;
+  report.timeReceived = nowTs();
+  report.type = ''; report.location = ''; report.priority = '';
+  report.caller = ''; report.units = []; report.suspects = []; report.narrative = '';
+
+  setStats({ incident: INC });
+
+  // Update header badge
+  document.getElementById('call-id-badge').textContent = INC;
+
+  // ── t=0: System online
+  addEvent('system', '<span class="ok">◈ DispatchAI online</span> — monitoring 911 line');
+  setPhase('intake');
+
+  // ── t=0.8s: Call comes in
+  S(800, () => {
+    startTimer();
+    showToast('err', '🚨 Incoming 911 Call', 'Anonymous caller — cell 555-0147');
+    addEvent('intake', '<span class="err">▶ 911 call received</span> — cell 555-0147 · AI intake initiated');
+  });
+
+  // ── t=1.5s: Dispatcher picks up
+  S(1500, () => {
+    addTranscript('dispatch', '911, what is your emergency?');
+  });
+
+  // ── t=3.5s: Caller reports robbery
+  S(3500, () => {
+    addTranscript('caller', "Yes — there's an armed robbery happening right now at Oak Street Pharmacy, 1425 Oak Street. Please hurry!");
+    addEvent('intake', `<span class="info">Location extracted</span>: ${LOC} — Oak Street Pharmacy`);
+    renderReport();
+  });
+
+  // ── t=5s: AI extracts location, begins triage
+  S(5000, () => {
+    setPhase('triage');
+    addAiNote('Location confirmed: 1425 Oak Street · initiating triage…');
+    addEvent('triage', '<span class="warn">AI triage initiated</span> — analyzing call urgency indicators');
+    setReportField('location', '1425 Oak Street — Oak Street Pharmacy');
+    setReportField('type', TYPE);
+    setStats({ type: TYPE, location: '1425 Oak St' });
+    document.getElementById('rpt-status').textContent = 'IN PROGRESS';
+  });
+
+  // ── t=6s: Dispatcher asks about suspects
+  S(6000, () => {
+    addTranscript('dispatch', 'Are the suspects still inside the building?');
+  });
+
+  // ── t=8s: Caller confirms
+  S(8000, () => {
+    addTranscript('caller', 'Yes! Two of them — at least one has a gun. They\'re behind the counter with the staff.');
+    addAiNote('Armed threat confirmed — elevating to Priority 1');
+  });
+
+  // ── t=9.5s: Priority determined
+  S(9500, () => {
+    setPhase('triage');
+    addEvent('triage', '<span class="err">P1 — IMMEDIATE</span> · armed threat confirmed · civilians at risk');
+    setReportField('priority', 'P1 — IMMEDIATE RESPONSE', 'red');
+    setStats({ priority: 'P1', priorityClass: 'red' });
+    document.getElementById('priority-badge').className = 'priority-badge show';
+    document.getElementById('priority-badge').textContent = 'P1 — CRITICAL';
+  });
+
+  // ── t=10.5s: Ask about people inside
+  S(10500, () => {
+    addTranscript('dispatch', 'How many people are inside? Staff and customers?');
+  });
+
+  // ── t=12.5s: Caller answers
+  S(12500, () => {
+    addTranscript('caller', 'I can see through the window — four, maybe five people. Two staff behind the counter, a few customers against the wall.');
+    addEvent('intake', '<span class="info">Civilian count</span>: ~4–5 persons inside · caller is safe, external vantage');
+    setReportField('caller', 'Anonymous · cell 555-0147 · external observer');
+  });
+
+  // ── t=13.5s: Move to assign phase, propose first action
+  S(13500, () => {
+    setPhase('assign');
+    addEvent('assign', '<span class="purple">Unit analysis</span>: ALPHA-2 identified — closest armed unit · 2.1 mi · ETA 4 min');
+    proposeAction({
+      type: 'DISPATCH UNIT',
+      label: 'ALPHA-2 → 1425 Oak Street',
+      details: {
+        'Unit':       { val: 'ALPHA-2',         cls: 'blue' },
+        'Location':   { val: '1425 Oak Street',  cls: '' },
+        'Distance':   { val: '2.1 mi',           cls: '' },
+        'ETA':        { val: '~4 min',           cls: 'green' },
+        'Confidence': { val: '96%',              cls: 'green' },
+      },
+      reason: 'Closest available armed unit. Recommended for P1 immediate response per protocol 7-A.',
+      autoDelay: 9000,
+      onApprove: () => {
+        addUnit('ALPHA-2', 'Dispatched · ETA 4 min', 'yellow');
+        setStats({ units: 1, unitsLabel: 'en route' });
+        S(0, () => {
+          setPhase('dispatch');
+          addEvent('dispatch', '<span class="ok">✓ ALPHA-2 dispatched</span> → 1425 Oak Street · radio open channel 4');
+          showToast('info', '📡 ALPHA-2 Dispatched', '1425 Oak St · ETA 4 min');
+          startDispatchVisualization('1425 Oak Street');
+        });
+        S(1500, () => {
+          setPhase('enroute');
+          addEvent('enroute', '<span class="info">ALPHA-2 en route</span> — confirmed departure · ETA 4 min');
+          updateUnit('ALPHA-2', 'En Route · ETA 4 min', 'blue');
+        });
+        triggerBackupProposal();
+      },
+      onDeny: () => {
+        addEvent('assign', '<span class="warn">ALPHA-2 dispatch denied</span> — re-running unit selection…');
+        S(1500, () => {
+          addEvent('assign', '<span class="purple">Re-assigned</span>: BRAVO-1 selected as alternative · 3.4 mi · ETA 6 min');
+          addUnit('BRAVO-1', 'En Route · ETA 6 min', 'blue');
+          setStats({ units: 1, unitsLabel: 'en route' });
+        });
+        triggerBackupProposal();
+      }
+    });
+  });
+
+  // ── Backup unit proposal (triggered after first dispatch)
+  function triggerBackupProposal() {
+    S(6000, () => {
+      setPhase('assign');
+      addEvent('assign', '<span class="purple">Backup analysis</span>: BRAVO-3 available · high-risk call — backup recommended');
+      proposeAction({
+        type: 'REQUEST BACKUP',
+        label: 'BRAVO-3 as secondary unit',
+        details: {
+          'Unit':     { val: 'BRAVO-3',         cls: 'blue' },
+          'Location': { val: '1425 Oak Street',  cls: '' },
+          'Distance': { val: '3.8 mi',           cls: '' },
+          'ETA':      { val: '~7 min',           cls: 'yellow' },
+          'Reason':   { val: 'Armed P1 support', cls: '' },
+        },
+        reason: 'Armed robbery with multiple suspects. Protocol recommends 2-unit minimum for P1 armed incidents.',
+        autoDelay: 10000,
+        onApprove: () => {
+          addUnit('BRAVO-3', 'En Route · ETA 7 min', 'blue');
+          setStats({ units: 2, unitsLabel: 'en route' });
+          addEvent('dispatch', '<span class="ok">✓ BRAVO-3 dispatched</span> — backup for ALPHA-2 · ETA 7 min');
+          showToast('info', '📡 BRAVO-3 Dispatched', 'Backup unit · ETA 7 min');
+        },
+        onDeny: () => {
+          addEvent('assign', '<span class="warn">Backup request denied</span> — single unit response confirmed');
+        }
+      });
+    });
+  }
+
+  // ── t=17s: Ask for descriptions
+  S(17000, () => {
+    addTranscript('dispatch', 'Can you describe the suspects to me?');
+  });
+
+  // ── t=19s: Caller describes suspects
+  S(19000, () => {
+    addTranscript('caller', 'Both male. One is wearing a red hoodie, medium build. The other one is in a black jacket — he\'s the one with the gun.');
+    addAiNote('Suspect descriptions logged — BOLO criteria captured');
+    addEvent('triage', '<span class="info">Suspect descriptions</span>: #1 male red hoodie · #2 male black jacket, armed');
+    S(500, () => {
+      addSuspect('Male · Red hoodie · Medium build');
+      addSuspect('Male · Black jacket · Armed with firearm');
+    });
+  });
+
+  // ── t=22s: Narrator fills in, dispatcher update
+  S(22000, () => {
+    addTranscript('dispatch', 'Units are on their way. Stay on the line and stay out of sight. Do not approach the building.');
+  });
+
+  // ── t=23.5s: Narrative starts typing
+  S(23500, () => {
+    document.getElementById('rpt-status').textContent = 'WRITING';
+    typeNarrative(
+      `Caller (anonymous, cell 555-0147) reporting active armed robbery at Oak Street Pharmacy, 1425 Oak Street. Two male suspects confirmed inside premises — one armed with a firearm. Approximately 4–5 civilians (staff and customers) present inside.\n\nCaller is observing from external vantage point across the street and is not in immediate danger. Suspects have not exited the building as of initial report.\n\nSuspect #1: Male, red hoodie, medium build.\nSuspect #2: Male, black jacket, armed with firearm.`,
+      () => { document.getElementById('rpt-status').textContent = 'DRAFTED'; }
+    );
+  });
+
+  // ── t=26s: Caller says suspect is coming out
+  S(26000, () => {
+    addTranscript('caller', 'Wait — one of them is coming out! The one in the black jacket — he\'s looking around — oh god he\'s running north on Oak Street!');
+    addAiNote('Escalation detected: suspect fleeing on foot — northbound Oak Street');
+    addEvent('scene', '<span class="warn">⚠ Escalation</span>: suspect fleeing northbound Oak Street · situation dynamic');
+    showToast('err', '⚠ Escalation — Suspect Fleeing', 'Northbound Oak Street on foot');
+  });
+
+  // ── t=27.5s: BOLO proposal
+  S(27500, () => {
+    proposeAction({
+      type: 'ISSUE BOLO',
+      label: 'Armed suspect fleeing north on Oak St',
+      details: {
+        'Subject':    { val: 'Male, black jacket',   cls: 'red' },
+        'Direction':  { val: 'Northbound Oak Street', cls: 'yellow' },
+        'Armed':      { val: 'YES — Firearm',         cls: 'red' },
+        'Status':     { val: 'Fleeing on foot',       cls: 'yellow' },
+      },
+      reason: 'Suspect actively fleeing scene. BOLO enables coordinated area-wide intercept with neighboring units.',
+      autoDelay: 8000,
+      onApprove: () => {
+        addEvent('dispatch', '<span class="warn">BOLO issued</span> — armed male, black jacket, northbound Oak Street');
+        showToast('warn', '📢 BOLO Issued', 'Armed suspect · northbound Oak St');
+      },
+      onDeny: () => {
+        addEvent('dispatch', '<span class="warn">BOLO declined</span> — manual broadcast recommended');
+      }
+    });
+  });
+
+  // ── t=29s: Dispatcher holds caller
+  S(29000, () => {
+    addTranscript('dispatch', 'Keep your distance — do not follow. Can you still see the second suspect inside the store?');
+  });
+
+  S(31000, () => {
+    addTranscript('caller', 'Yes, he\'s still inside with the staff. The other one is gone, he went north.');
+  });
+
+  // ── t=33s: ALPHA-2 arrives
+  S(33000, () => {
+    setPhase('scene');
+    updateUnit('ALPHA-2', 'On Scene', 'yellow');
+    markMapUnitOnScene('ALPHA-2');
+    addEvent('scene', '<span class="warn">◉ ALPHA-2 on scene</span> — 1425 Oak Street · establishing perimeter');
+    showToast('info', '◉ ALPHA-2 On Scene', '1425 Oak Street · perimeter established');
+    setStats({ units: 1, unitsLabel: 'on scene' });
+  });
+
+  // ── t=34s: Reassure caller
+  S(34000, () => {
+    addTranscript('dispatch', 'Units have arrived. Please stay where you are. Officers are entering the building now.');
+    addTranscript('caller', 'Okay — thank you. They\'re going in.');
+  });
+
+  // ── t=37s: Scene update
+  S(37000, () => {
+    addEvent('scene', '<span class="info">Scene update</span>: 1 suspect detained inside · hostages unharmed · suspect #2 outstanding');
+    updateUnit('ALPHA-2', 'On Scene — 1 detained', 'green');
+    showToast('success', '✓ Suspect In Custody', '1 of 2 detained · hostages safe');
+  });
+
+  // ── t=40s: BRAVO-3 arrives
+  S(40000, () => {
+    // Only if backup was added
+    if (report.units.find(u => u.name === 'BRAVO-3')) {
+      updateUnit('BRAVO-3', 'On Scene — perimeter', 'yellow');
+      markMapUnitOnScene('BRAVO-3');
+      setStats({ units: 2, unitsLabel: 'on scene' });
+      addEvent('scene', '<span class="warn">◉ BRAVO-3 on scene</span> — perimeter secured · suspect #2 search active');
+    }
+    addTranscript('caller', 'They got him — they got the one inside. The staff look okay.');
+    addTranscript('dispatch', 'Thank you for your help. Officers may need to take your statement shortly. You\'re safe to stay nearby.');
+  });
+
+  // ── t=44s: Narrative update with resolution
+  S(44000, () => {
+    document.getElementById('rpt-status').textContent = 'UPDATING';
+    typeNarrative(
+      `Caller (anonymous, cell 555-0147) reporting active armed robbery at Oak Street Pharmacy, 1425 Oak Street. Two male suspects confirmed inside premises — one armed with a firearm. Approximately 4–5 civilians (staff and customers) present inside.\n\nSuspect #2 (black jacket) fled scene on foot, northbound Oak Street, prior to unit arrival. BOLO issued.\n\nALPHA-2 arrived on scene at ${nowTs()}. Suspect #1 (red hoodie) detained without incident. All civilians confirmed unharmed. Scene secured.\n\nSuspect #2 remains outstanding. Area search underway.`,
+      () => { document.getElementById('rpt-status').textContent = 'UPDATED'; }
+    );
+  });
+
+  // ── t=48s: Call end
+  S(48000, () => {
+    setPhase('close');
+    stopTimer();
+    addTranscript('dispatch', 'You can disconnect now. Thank you for calling. Stay safe.');
+    addEvent('close', '<span class="ok">✓ Call closed</span> — incident active · units on scene · report filed');
+    showToast('success', '✓ Call Complete', 'Incident active — units managing scene');
+
+    const nextBtn = document.getElementById('next-btn');
+    nextBtn.style.display = '';
+    updateUnit('ALPHA-2', 'On Scene — scene control', 'green');
+    document.getElementById('rpt-status').textContent = 'FILED';
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Reset & restart
+// ─────────────────────────────────────────────────────────────────────────────
+function resetUI() {
+  // Clear timers
+  scenarioTimers.forEach(t => clearTimeout(t));
+  scenarioTimers = [];
+  clearInterval(durationInterval);
+
+  // Reset state
+  callActive = false; callStartTime = null;
+  currentPhaseIdx = -1; pendingActions = 0; unitCount = 0;
+  actionIdCounter = 0; narrativeTyping = false; narrativeTarget = '';
+  narrativeDisplay = ''; narrativeTyping = false;
+  Object.assign(report, { incidentNum:'', timeReceived:'', type:'', location:'', priority:'', priorityClass:'', caller:'', units:[], suspects:[], narrative:'' });
+
+  // Reset header
+  document.getElementById('call-duration').textContent = '00:00';
+  document.getElementById('call-duration').className = 'call-duration inactive';
+  document.getElementById('call-id-badge').textContent = 'STANDBY';
+  document.getElementById('priority-badge').className = 'priority-badge';
+  document.getElementById('rec-dot').classList.add('off');
+  const recLabel = document.getElementById('rec-label');
+  recLabel.className = 'rec-live off';
+  recLabel.innerHTML = '<span class="rec-dot off" id="rec-dot2"></span> STANDBY';
+  document.getElementById('next-btn').style.display = 'none';
+
+  // Reset pipeline
+  PHASES.forEach(p => { document.getElementById('phase-' + p).className = 'phase-box'; });
+
+  // Reset stats
+  document.getElementById('s-incident').textContent = '—';
+  document.getElementById('s-priority').textContent = '—'; document.getElementById('s-priority').className = 'stat-value';
+  document.getElementById('s-priority-sub').textContent = 'awaiting triage';
+  document.getElementById('s-type').textContent = '—';
+  document.getElementById('s-location').textContent = '—';
+  document.getElementById('s-units').textContent = '0';
+  document.getElementById('s-units-sub').textContent = 'responding';
+  document.getElementById('s-phase').textContent = '—'; document.getElementById('s-phase').className = 'stat-value';
+
+  // Reset panels
+  document.getElementById('action-queue').innerHTML = '<div id="action-queue-empty">Awaiting incoming call…<br><br>Proposed AI actions will appear here for dispatcher approval.</div>';
+  document.getElementById('decision-history-section').style.display = 'none';
+  document.getElementById('decision-history').innerHTML = '';
+  document.getElementById('transcript-feed').innerHTML = '<div id="transcript-empty">Call transcription will appear here once a call is active.</div>';
+  document.getElementById('report-body').innerHTML = '<div class="rpt-empty">Report will populate as the call progresses…</div>';
+  document.getElementById('event-feed').innerHTML = '<div id="event-empty">Waiting for call…</div>';
+  document.getElementById('rpt-status').textContent = 'WAITING';
+  updatePendingCount();
+  resetDispatchVisualization();
+}
+
+function restartScenario() {
+  resetUI();
+  setTimeout(runScenario, 300);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Boot — standby, waiting for manual start
+// ─────────────────────────────────────────────────────────────────────────────
+// Show start button in standby state
+document.getElementById('restart-btn').textContent = '▶ Start Demo';
+document.getElementById('restart-btn').style.borderColor = 'var(--success)';
+document.getElementById('restart-btn').style.color = 'var(--success)';
+document.getElementById('restart-btn').style.background = '#0d2a0d';
+initDispatchMap();
+if (!mapAnimFrame) {
+  mapAnimFrame = requestAnimationFrame(animateUnitTracking);
+}
+</script>
+>>>>>>> Stashed changes
 </body>
 </html>
