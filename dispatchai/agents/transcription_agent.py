@@ -60,11 +60,7 @@ class TranscriptionAgent:
 
         while self._running:
             try:
-<<<<<<< Updated upstream
-                raw_msg = await asyncio.wait_for(raw_q.get(), timeout=1.0)
-=======
                 raw_event = await asyncio.wait_for(raw_q.get(), timeout=1.0)
->>>>>>> Stashed changes
             except asyncio.TimeoutError:
                 # Check for silence (> 10s without input → supervisor alert)
                 if time.time() - self._last_chunk_time > 10:
@@ -75,19 +71,8 @@ class TranscriptionAgent:
                     })
                 continue
 
-<<<<<<< Updated upstream
-            if isinstance(raw_msg, dict):
-                if raw_msg.get("incident_id") not in (None, "", self.incident_id):
-                    continue
-                raw_text = raw_msg.get("text", "")
-            else:
-                raw_text = str(raw_msg)
-
-            if not raw_text.strip():
-                continue
-=======
             if isinstance(raw_event, dict):
-                if raw_event.get("incident_id") != self.incident_id:
+                if raw_event.get("incident_id") not in (None, "", self.incident_id):
                     continue
                 raw_text = raw_event.get("text", "")
             else:
@@ -98,7 +83,8 @@ class TranscriptionAgent:
                     raw_text = json.dumps(raw_text)
                 except Exception:
                     raw_text = str(raw_text)
->>>>>>> Stashed changes
+            if not raw_text.strip():
+                continue
 
             self._last_chunk_time = time.time()
             self._chunk_counter += 1

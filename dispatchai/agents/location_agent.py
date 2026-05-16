@@ -16,10 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-<<<<<<< Updated upstream
-=======
 import os
->>>>>>> Stashed changes
 import re
 import time
 
@@ -47,12 +44,8 @@ If no address or location is mentioned: {"raw_mention": null, "confidence": 0.0}
 No preamble, no explanation, no markdown.
 """
 
-<<<<<<< Updated upstream
-LOCATION_CONFIRM_THRESHOLD = 0.70
-=======
 LOCATION_CONFIRM_THRESHOLD = 0.80
 LOCATION_UPDATE_THRESHOLD = 0.55
->>>>>>> Stashed changes
 LOCATION_TIMEOUT_SECONDS   = 45
 LOCATION_MIN_INTERVAL_SECONDS = float(os.getenv("LOCATION_MIN_INTERVAL_SECONDS", "1.2"))
 
@@ -313,11 +306,7 @@ class LocationAgent:
                 extracted = _heuristic_location(full_transcript)
         except Exception as e:
             log.error("[location] extraction error: %s", e)
-<<<<<<< Updated upstream
-            extracted = {}
-=======
             extracted = _heuristic_location(full_transcript)
->>>>>>> Stashed changes
 
         regex_hit = _regex_extract(full_transcript)
         extracted = _merge_extraction(extracted, regex_hit)
