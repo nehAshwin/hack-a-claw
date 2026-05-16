@@ -80,6 +80,12 @@
   .header-btn.stop { border-color: var(--danger); color: var(--danger); background: #2a0d0d; }
   .header-btn.stop:hover:not(:disabled) { background: var(--danger); color: #0d1117; }
 
+  .header-select {
+    font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 6px;
+    border: 1px solid var(--border); color: var(--text); background: var(--bg);
+    cursor: pointer; max-width: 140px;
+  }
+
   /* ── Stats bar ── */
   .stats-bar {
     display: grid; grid-template-columns: repeat(6, 1fr);
@@ -558,7 +564,11 @@
     color: var(--muted); font-size: 12px; text-align: center; padding: 24px;
   }
 
-  .tx-line { display: flex; gap: 10px; align-items: flex-start; animation: fadeUp 0.3s ease; }
+  .tx-line { display: flex; gap: 10px; align-items: flex-start; animation: fadeUp 0.3s ease; width: 100%; }
+  .tx-line.tx-caller { justify-content: flex-end; }
+  .tx-line.tx-caller .tx-offset { order: 2; text-align: right; }
+  .tx-line.tx-caller .tx-bubble { max-width: 78%; }
+  .tx-line.tx-dispatch .tx-bubble { max-width: 78%; }
   @keyframes fadeUp { from { opacity:0; transform: translateY(4px); } to { opacity:1; transform: translateY(0); } }
   .tx-offset { font-size: 10px; color: var(--muted); font-family: monospace; padding-top: 1px; flex-shrink: 0; width: 36px; }
   .tx-bubble {

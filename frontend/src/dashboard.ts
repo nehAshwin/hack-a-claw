@@ -1,6 +1,14 @@
 // @ts-nocheck — ported from frontend.js; live mode wired via WebSocket
-import { endCall, startCall, synthesizeSpeech } from './api';
-import { isBrowserMicSupported, startBrowserMic, stopBrowserMic } from './micFeed';
+import {
+  approveDispatch,
+  denyDispatch,
+  endCall,
+  listScenarios,
+  startCall,
+  synthesizeSpeech,
+} from './api';
+import { isScenarioPlaying, playScenario, stopScenarioPlayback } from './callSimulator';
+import { stopBrowserMic } from './micFeed';
 import {
   setDemoDecision,
   setDemoDestination,
@@ -47,7 +55,9 @@ let callerVoice: SpeechSynthesisVoice | null = null;
 let dispatchVoice: SpeechSynthesisVoice | null = null;
 let speechWarned = false;
 let speechQueue: Promise<void> = Promise.resolve();
+let speechGeneration = 0;
 let ttsAudioContext: AudioContext | null = null;
+let activeTtsSource: AudioBufferSourceNode | null = null;
 
 function cleanSpeechText(text: string): string {
   return text
@@ -91,8 +101,9 @@ function refreshSpeechVoices(): void {
   dispatchVoice = pickVoice('dispatch');
 }
 
-async function playPcmBase64(audioB64: string, sampleRate: number): Promise<void> {
+async function playPcmBase64(audioB64: string, sampleRate: number, gen: number): Promise<void> {
   if (typeof window === 'undefined' || typeof window.AudioContext === 'undefined') return;
+  if (gen !== speechGeneration) return;
   if (!ttsAudioContext) ttsAudioContext = new AudioContext();
   if (ttsAudioContext.state === 'suspended') await ttsAudioContext.resume();
   const raw = atob(audioB64);
@@ -105,10 +116,21 @@ async function playPcmBase64(audioB64: string, sampleRate: number): Promise<void
   const source = ttsAudioContext.createBufferSource();
   source.buffer = buffer;
   source.connect(ttsAudioContext.destination);
+  activeTtsSource = source;
   await new Promise<void>((resolve) => {
-    source.onended = () => resolve();
+    source.onended = () => {
+      if (activeTtsSource === source) activeTtsSource = null;
+      resolve();
+    };
     source.start(0);
   });
+  if (gen !== speechGeneration) {
+    try {
+      source.stop();
+    } catch {
+      /* already ended */
+    }
+  }
 }
 
 async function speakBrowserLine(speaker: 'caller' | 'dispatch', cleaned: string): Promise<void> {
@@ -137,26 +159,32 @@ async function speakBrowserLine(speaker: 'caller' | 'dispatch', cleaned: string)
   });
 }
 
-function speakTranscriptLine(speaker: 'caller' | 'dispatch', text: string): void {
-  if (!SPEECH_SYNTH_ENABLED) return;
+async function playLineAudio(speaker: 'caller' | 'dispatch', text: string): Promise<void> {
+  if (!SPEECH_SYNTH_ENABLED || !activeIncidentId) return;
   const cleaned = cleanSpeechText(text);
   if (!cleaned) return;
-  speechQueue = speechQueue
+  const gen = speechGeneration;
+  const done = speechQueue
     .catch(() => {
       /* keep queue alive */
     })
     .then(async () => {
+      if (gen !== speechGeneration || !activeIncidentId) return;
       const tts = await synthesizeSpeech(cleaned, speaker);
+      if (gen !== speechGeneration || !activeIncidentId) return;
       if (tts?.audio_b64 && tts.format === 'pcm_s16le') {
         try {
-          await playPcmBase64(tts.audio_b64, tts.sample_rate);
+          await playPcmBase64(tts.audio_b64, tts.sample_rate, gen);
           return;
         } catch {
           /* fallback to browser voices */
         }
       }
+      if (gen !== speechGeneration || !activeIncidentId) return;
       await speakBrowserLine(speaker, cleaned);
     });
+  speechQueue = done.catch(() => {});
+  await done;
 }
 
 function warmupSpeechSynthesis(): void {
@@ -180,7 +208,9 @@ let unitCount = 0;
 
 let backendAvailable = false;
 let activeIncidentId: string | null = null;
+let scenarioPlaybackActive = false;
 const seenEscalations = new Set<string>();
+const seenDispatchProposals = new Set<string>();
 let silentAlertAcknowledged = false;
 let silentAlertShownThisCall = false;
 
@@ -314,23 +344,52 @@ function callOffset() {
   return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
 }
 
-function addTranscript(speaker, text) {
+function displayTranscriptLine(speaker, text) {
   const feed = document.getElementById('transcript-feed');
   const empty = document.getElementById('transcript-empty');
   if (empty) empty.remove();
 
+  const role = speaker === 'dispatch' ? 'dispatch' : 'caller';
   const line = document.createElement('div');
-  line.className = 'tx-line';
+  line.className = `tx-line tx-${role}`;
   line.innerHTML = `
     <span class="tx-offset">${callOffset()}</span>
-    <div class="tx-bubble ${speaker}">
-      <div class="tx-speaker">${speaker === 'caller' ? '📞 Caller' : '🎙 Dispatch'}</div>
+    <div class="tx-bubble ${role}">
+      <div class="tx-speaker">${role === 'caller' ? '📞 Caller' : '🎙 Dispatcher'}</div>
       <div class="tx-text">${highlightText(text)}</div>
     </div>`;
   feed.appendChild(line);
   feed.scrollTop = feed.scrollHeight;
+}
+
+function addTranscript(speaker, text) {
   const normalizedSpeaker = speaker === 'dispatch' ? 'dispatch' : 'caller';
-  speakTranscriptLine(normalizedSpeaker, String(text || ''));
+  displayTranscriptLine(normalizedSpeaker, String(text || ''));
+}
+
+function getSelectedScenarioId(): string {
+  const sel = document.getElementById('scenario-select') as HTMLSelectElement | null;
+  return sel?.value || 'cardiac_arrest';
+}
+
+function startCallSimulator(incidentId: string): void {
+  stopScenarioPlayback();
+  scenarioPlaybackActive = true;
+  const scenarioId = getSelectedScenarioId();
+  setRecLabel('live', 'SIM LIVE');
+  addEvent(
+    'system',
+    `<span class="info">Call simulator</span> — scenario <span class="purple">${esc(scenarioId)}</span> (TTS → transcript → agents)`,
+  );
+
+  void playScenario(incidentId, scenarioId, playLineAudio, {
+    onLineDisplayed: (speaker, text) => displayTranscriptLine(speaker, text),
+    onError: (msg) => addEvent('system', `<span class="warn">Simulator</span> — ${esc(msg)}`),
+    onComplete: () => {
+      scenarioPlaybackActive = false;
+      addEvent('system', '<span class="ok">Scenario script complete</span> — agents still processing');
+    },
+  });
 }
 
 function addAiNote(text) {
@@ -763,6 +822,7 @@ function resetUI() {
     (narrativeTyping = false);
   activeIncidentId = null;
   seenEscalations.clear();
+  seenDispatchProposals.clear();
   silentAlertAcknowledged = false;
   silentAlertShownThisCall = false;
   Object.assign(report, {
@@ -878,30 +938,63 @@ function applyReportFromBackend(rpt: Record<string, unknown>) {
   }
 }
 
+function stopSimulationAndSpeech(): void {
+  speechGeneration += 1;
+  stopScenarioPlayback();
+  scenarioPlaybackActive = false;
+  speechQueue = Promise.resolve();
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    window.speechSynthesis.cancel();
+  }
+  if (activeTtsSource) {
+    try {
+      activeTtsSource.stop();
+    } catch {
+      /* ignore */
+    }
+    activeTtsSource = null;
+  }
+  if (ttsAudioContext) {
+    void ttsAudioContext.close();
+    ttsAudioContext = null;
+  }
+}
+
 function updateCallControlState(): void {
   const startBtn = document.getElementById('start-call-btn');
   const stopBtn = document.getElementById('stop-call-btn');
   const demoStartBtn = document.getElementById('demo-start-call-btn');
   const demoStopBtn = document.getElementById('demo-stop-call-btn');
+  const scenarioSel = document.getElementById('scenario-select') as HTMLSelectElement | null;
   const inCall = !!activeIncidentId;
 
-  const syncStartButton = (btn: HTMLElement | null, defaultLabel: string, offlineLabel: string) => {
+  const syncToggleButton = (
+    btn: HTMLElement | null,
+    startLabel: string,
+    stopLabel: string,
+    offlineLabel: string,
+    useStopStyle: boolean,
+  ) => {
     if (!btn) return;
-    (btn as HTMLButtonElement).disabled = !backendAvailable || inCall;
-    (btn as HTMLButtonElement).hidden = inCall;
-    if (!backendAvailable) btn.textContent = offlineLabel;
-    else if (!inCall) btn.textContent = defaultLabel;
-  };
-  const syncStopButton = (btn: HTMLElement | null) => {
-    if (!btn) return;
-    (btn as HTMLButtonElement).disabled = !backendAvailable || !inCall;
-    (btn as HTMLButtonElement).hidden = !inCall;
+    const el = btn as HTMLButtonElement;
+    el.disabled = !backendAvailable;
+    el.hidden = false;
+    el.classList.toggle('start', !inCall);
+    el.classList.toggle('stop', inCall && useStopStyle);
+    if (!backendAvailable) {
+      el.textContent = offlineLabel;
+      return;
+    }
+    el.textContent = inCall ? stopLabel : startLabel;
   };
 
-  syncStartButton(startBtn, '▶ Start Call', '▶ Backend Offline');
-  syncStopButton(stopBtn);
-  syncStartButton(demoStartBtn, '▶ Start Mission', '▶ Backend Offline');
-  syncStopButton(demoStopBtn);
+  syncToggleButton(startBtn, '▶ Start Call', '■ Stop Call', '▶ Backend Offline', true);
+  syncToggleButton(demoStartBtn, '▶ Start Mission', '■ End Mission', '▶ Backend Offline', true);
+
+  if (stopBtn) stopBtn.hidden = true;
+  if (demoStopBtn) demoStopBtn.hidden = true;
+
+  if (scenarioSel) scenarioSel.disabled = inCall;
 }
 
 export function setBackendAvailable(available: boolean): void {
@@ -921,7 +1014,7 @@ export function setConnectionStatus(status: 'connected' | 'disconnected' | 'erro
   el.className = `conn-status ${status}`;
 }
 
-export function beginLiveCall(incidentId: string): void {
+export function beginLiveCall(incidentId: string, runSimulator = false): void {
   activeIncidentId = incidentId;
   seenEscalations.clear();
   silentAlertAcknowledged = false;
@@ -960,33 +1053,17 @@ export function beginLiveCall(incidentId: string): void {
     `<span class="err">▶ Call started</span> — incident <span class="purple">${esc(incidentId)}</span>`,
   );
 
-  if (isBrowserMicSupported()) {
-    const ok = startBrowserMic(incidentId, (msg) => {
-      addEvent('system', `<span class="warn">Mic</span> — ${esc(msg)}`);
-    });
-    if (ok) {
-      setRecLabel('mic', 'MIC ON');
-      addEvent('system', '<span class="info">Browser mic listening</span> — speak clearly');
-    }
-  } else {
-    addEvent(
-      'system',
-      '<span class="info">ASR source: NVIDIA Parakeet cloud</span> — run <code>python -m sim.mic_transcriber --no-start --incident-id '
-      + esc(incidentId)
-      + ' --watch</code> to stream microphone audio',
-    );
-  }
+  stopBrowserMic();
+  if (runSimulator) startCallSimulator(incidentId);
 
   updateCallControlState();
 }
 
 export function endLiveCallUI(): void {
   stopBrowserMic();
+  stopSimulationAndSpeech();
   stopTimer();
   setPhase('close');
-  if (typeof window !== 'undefined' && window.speechSynthesis) {
-    window.speechSynthesis.cancel();
-  }
   addEvent('close', '<span class="ok">✓ Call ended</span> — report finalized');
   document.getElementById('rpt-status').textContent = 'FILED';
   setDispatchTracking(false);
@@ -1022,12 +1099,11 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
 
   if (topic === 'transcript.chunk') {
     const text = String(data.text || '');
-    if (text) {
-      // Fresh speech means the silence condition is resolved for now.
+    if (text && !scenarioPlaybackActive) {
       silentAlertAcknowledged = false;
       silentAlertShownThisCall = false;
       const speaker = String(data.speaker || 'caller').toLowerCase() === 'dispatch' ? 'dispatch' : 'caller';
-      addTranscript(speaker, text);
+      displayTranscriptLine(speaker, text);
     }
     return;
   }
@@ -1055,8 +1131,6 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       'triage',
       `<span class="warn">Triage</span> — ${esc(etype)} / ${esc(sub)} · ${esc(sev)} · conf ${conf}`,
     );
-    addAiNote(`Triage: ${typeLabel} [${sev}]`);
-    speakTranscriptLine('dispatch', `Copy. Triage indicates ${typeLabel || 'an incident'}, severity ${sev || 'unknown'}.`);
     return;
   }
 
@@ -1071,8 +1145,73 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       setDemoDecision('Location confirmed');
       setDemoNarration(`Incident pinned at ${addr}. Generating the fastest response path.`);
       void setDispatchDestination(addr);
-      speakTranscriptLine('dispatch', `Location confirmed at ${addr}. Dispatching nearest units now.`);
     }
+    return;
+  }
+
+  if (topic === 'dispatch.proposed') {
+    const proposalId = String(data.proposal_id || `${envelope.incident_id}-${Date.now()}`);
+    if (seenDispatchProposals.has(proposalId)) return;
+    seenDispatchProposals.add(proposalId);
+
+    const units = (data.proposed_units as Record<string, unknown>[]) || [];
+    const incident = (data.incident as Record<string, unknown>) || {};
+    const addr = String(incident.address || '');
+    const typeLabel = [incident.type, incident.sub_type].filter(Boolean).join(' — ');
+    const unitList = units
+      .map((u) => String(u.callsign || u.unit_id || '?'))
+      .join(', ');
+
+    setPhase('dispatch');
+    setDemoDecision('Dispatch proposal — approval required');
+    setDemoNarration(
+      `AI proposes ${units.length} unit${units.length === 1 ? '' : 's'}${addr ? ` to ${addr}` : ''}. Awaiting dispatcher decision.`,
+    );
+    setDemoPolicyState('warn', 'NemoClaw: human approval required');
+    addEvent(
+      'dispatch',
+      `<span class="warn">Dispatch proposed</span> — ${units.length} unit(s)${addr ? ` → ${esc(addr)}` : ''}`,
+    );
+
+    proposeAction({
+      type: 'DISPATCH',
+      label: `Dispatch ${units.length} unit${units.length === 1 ? '' : 's'}`,
+      details: {
+        Incident: { val: typeLabel || 'Unknown' },
+        Location: { val: addr || '—' },
+        Units: { val: unitList || '—' },
+      },
+      reason: 'Approve to mark units EN_ROUTE and update the map. Deny to keep units available.',
+      autoDelay: 600000,
+      onApprove: async () => {
+        const iid = activeIncidentId || String(data.incident_id || '');
+        if (!iid) return;
+        try {
+          await approveDispatch(iid, proposalId);
+          addEvent('dispatch', '<span class="ok">Dispatch approved</span> by dispatcher');
+          setDemoPolicyState('pass', 'NemoClaw: human-approved dispatch');
+        } catch (err) {
+          addEvent('system', `<span class="err">Approve failed</span> — ${esc(String(err))}`);
+        }
+      },
+      onDeny: async () => {
+        const iid = activeIncidentId || String(data.incident_id || '');
+        if (!iid) return;
+        try {
+          await denyDispatch(iid, proposalId);
+          addEvent('dispatch', '<span class="warn">Dispatch denied</span> by dispatcher');
+          setDemoPolicyState('warn', 'NemoClaw: dispatch denied');
+          setDemoNarration('Dispatcher rejected the proposed unit assignment.');
+        } catch (err) {
+          addEvent('system', `<span class="err">Deny failed</span> — ${esc(String(err))}`);
+        }
+      },
+    });
+    return;
+  }
+
+  if (topic === 'dispatch.denied') {
+    addEvent('dispatch', '<span class="warn">Dispatch proposal denied</span>');
     return;
   }
 
@@ -1101,10 +1240,6 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       'dispatch',
       `<span class="ok">Dispatch confirmed</span> — ${units.length} unit(s)${addr ? ` → ${esc(addr)}` : ''}`,
     );
-    speakTranscriptLine(
-      'dispatch',
-      `${units.length} unit${units.length === 1 ? '' : 's'} dispatched${addr ? ` to ${addr}` : ''}. Stay on the line.`,
-    );
     return;
   }
 
@@ -1127,7 +1262,6 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
     );
     const sev = String(data.severity || '').toUpperCase();
     const msg = String(data.message || data.trigger || 'Human review required');
-    speakTranscriptLine('dispatch', `Supervisor alert. ${msg}`);
     setDemoDecision('Supervisor intervention');
     setDemoNarration(msg);
     setDemoPolicyState(sev === 'CRITICAL' ? 'block' : 'warn', `NemoClaw: ${sev || 'warning'} escalation`);
@@ -1171,8 +1305,9 @@ async function startLiveSession(): Promise<void> {
   resetUI();
   try {
     const incidentId = await startCall();
-    beginLiveCall(incidentId);
+    beginLiveCall(incidentId, true);
   } catch (err) {
+    stopSimulationAndSpeech();
     activeIncidentId = null;
     updateCallControlState();
     addEvent('system', `<span class="err">Failed to start call</span> — ${esc(String(err))}`);
@@ -1182,6 +1317,7 @@ async function startLiveSession(): Promise<void> {
 
 async function endLiveSession(): Promise<void> {
   if (!activeIncidentId) return;
+  stopSimulationAndSpeech();
   const id = activeIncidentId;
   try {
     await endCall(id);
@@ -1189,6 +1325,14 @@ async function endLiveSession(): Promise<void> {
     addEvent('system', `<span class="err">End call error</span> — ${esc(String(err))}`);
   }
   endLiveCallUI();
+}
+
+async function toggleCallSession(): Promise<void> {
+  if (activeIncidentId || isScenarioPlaying()) {
+    await endLiveSession();
+    return;
+  }
+  await startLiveSession();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1233,22 +1377,17 @@ export function initDashboard(): void {
     window.speechSynthesis.onvoiceschanged = refreshSpeechVoices;
   }
   initDispatchViz();
-  const startCallHandler = async () => {
+  const toggleCallHandler = async () => {
     try {
-      await startLiveSession();
+      await toggleCallSession();
     } catch {
       /* error surfaced in event feed */
     }
   };
-  document.getElementById('start-call-btn')?.addEventListener('click', startCallHandler);
-  document.getElementById('demo-start-call-btn')?.addEventListener('click', startCallHandler);
-
-  const stopCallHandler = async () => {
-    if (!activeIncidentId) return;
-    await endLiveSession();
-  };
-  document.getElementById('stop-call-btn')?.addEventListener('click', stopCallHandler);
-  document.getElementById('demo-stop-call-btn')?.addEventListener('click', stopCallHandler);
+  document.getElementById('start-call-btn')?.addEventListener('click', toggleCallHandler);
+  document.getElementById('demo-start-call-btn')?.addEventListener('click', toggleCallHandler);
+  document.getElementById('stop-call-btn')?.addEventListener('click', toggleCallHandler);
+  document.getElementById('demo-stop-call-btn')?.addEventListener('click', toggleCallHandler);
 
   updateCallControlState();
 
@@ -1262,6 +1401,23 @@ export function initDashboard(): void {
   bindActionQueueClicks();
   initReportInlineEdit();
 
-  const micHint = 'NVIDIA Parakeet cloud ASR only — run <code>python -m sim.mic_transcriber --watch</code> on Mac';
-  addEvent('system', `<span class="ok">◈ DispatchAI ready</span> — ${micHint}`);
+  void listScenarios().then((ids) => {
+    const sel = document.getElementById('scenario-select') as HTMLSelectElement | null;
+    if (!sel) return;
+    const current = sel.value;
+    sel.innerHTML = '';
+    for (const id of ids) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id.replace(/_/g, ' ');
+      sel.appendChild(opt);
+    }
+    if (ids.includes(current)) sel.value = current;
+    else if (ids.includes('cardiac_arrest')) sel.value = 'cardiac_arrest';
+  });
+
+  addEvent(
+    'system',
+    '<span class="ok">◈ DispatchAI ready</span> — pick a scenario, then <strong>Start Call</strong> (TTS audio, then transcript, then agents)',
+  );
 }

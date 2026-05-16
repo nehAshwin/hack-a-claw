@@ -77,10 +77,14 @@ class TranscriptionAgent:
                     })
                 continue
 
+            speaker = "caller"
             if isinstance(raw_msg, dict):
                 if raw_msg.get("incident_id") not in (None, "", self.incident_id):
                     continue
                 raw_text = raw_msg.get("text", "")
+                sp = str(raw_msg.get("speaker", "caller")).lower()
+                if sp in ("caller", "dispatch"):
+                    speaker = sp
             else:
                 raw_text = raw_msg
 
@@ -95,17 +99,19 @@ class TranscriptionAgent:
             self._last_chunk_time = time.time()
             self._silent_alert_sent = False
             self._chunk_counter += 1
-            chunk = await self._process(raw_text)
+            chunk = await self._process(raw_text, speaker)
             if chunk:
                 await self.bus.publish("transcript.chunk", chunk)
 
-    async def _process(self, raw_text: str) -> dict | None:
+    async def _process(self, raw_text: str, speaker: str = "caller") -> dict | None:
+        sp = speaker if speaker in ("caller", "dispatch") else "caller"
         if TRANSCRIPTION_PASSTHROUGH:
             # Fastest path for live demos: simulator text is already transcript text.
             return {
                 "chunk_id": self._chunk_counter,
                 "timestamp": time.time(),
                 "text": raw_text,
+                "speaker": sp,
                 "confidence": 0.92,
                 "incident_id": self.incident_id,
                 "_passthrough": True,
@@ -134,6 +140,7 @@ class TranscriptionAgent:
             chunk["chunk_id"] = self._chunk_counter
             chunk["timestamp"] = time.time()
             chunk["incident_id"] = self.incident_id
+            chunk["speaker"] = sp
             log.info("[transcription] chunk %d: %.60s…", self._chunk_counter, chunk.get("text", ""))
             return chunk
         except Exception as e:
@@ -144,6 +151,7 @@ class TranscriptionAgent:
                 "chunk_id":   self._chunk_counter,
                 "timestamp":  time.time(),
                 "text":       text,
+                "speaker":    sp,
                 "confidence": 0.88,
                 "incident_id": self.incident_id,
                 "_fallback":  True,

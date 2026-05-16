@@ -60,11 +60,44 @@ export async function synthesizeSpeech(
   }
 }
 
-export async function feedTranscript(incidentId: string, text: string): Promise<void> {
+export interface ScenarioLine {
+  delay_s: number;
+  speaker: 'caller' | 'dispatch';
+  text: string;
+}
+
+export async function listScenarios(): Promise<string[]> {
+  const res = await fetch(`${getApiBase()}/sim/scenarios`, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) return ['cardiac_arrest', 'structure_fire'];
+  const data = (await res.json()) as { scenarios?: string[] };
+  return data.scenarios?.length ? data.scenarios : ['cardiac_arrest', 'structure_fire'];
+}
+
+export async function fetchScenario(scenarioId: string): Promise<ScenarioLine[]> {
+  const res = await fetch(`${getApiBase()}/sim/scenarios/${encodeURIComponent(scenarioId)}`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`scenario fetch failed (${res.status}): ${err}`);
+  }
+  const data = (await res.json()) as { lines?: ScenarioLine[] };
+  return (data.lines || []).map((line) => ({
+    delay_s: Number(line.delay_s) || 0,
+    speaker: line.speaker === 'dispatch' ? 'dispatch' : 'caller',
+    text: String(line.text || ''),
+  }));
+}
+
+export async function feedTranscript(
+  incidentId: string,
+  text: string,
+  speaker: 'caller' | 'dispatch' = 'caller',
+): Promise<void> {
   const res = await fetch(`${getApiBase()}/sim/feed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ incident_id: incidentId, text }),
+    body: JSON.stringify({ incident_id: incidentId, text, speaker }),
   });
   if (!res.ok) {
     const err = await res.text();
@@ -92,6 +125,36 @@ export async function feedAsrChunk(
   }
   const data = (await res.json()) as { text?: string; fed?: boolean };
   return { text: String(data.text || ''), fed: Boolean(data.fed) };
+}
+
+export async function approveDispatch(
+  incidentId: string,
+  proposalId?: string | null,
+): Promise<void> {
+  const res = await fetch(`${getApiBase()}/dispatch/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ incident_id: incidentId, proposal_id: proposalId ?? null }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`approve dispatch failed (${res.status}): ${err}`);
+  }
+}
+
+export async function denyDispatch(
+  incidentId: string,
+  proposalId?: string | null,
+): Promise<void> {
+  const res = await fetch(`${getApiBase()}/dispatch/deny`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ incident_id: incidentId, proposal_id: proposalId ?? null }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`deny dispatch failed (${res.status}): ${err}`);
+  }
 }
 
 export async function endCall(incidentId: string): Promise<void> {

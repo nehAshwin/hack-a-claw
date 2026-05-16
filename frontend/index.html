@@ -41,8 +41,12 @@
     <span id="conn-status" class="conn-status disconnected" title="Backend WebSocket">● OFFLINE</span>
     <button class="header-btn" id="open-3d-view-btn" type="button">◉ 3D View</button>
     <a class="header-btn" href="/demo?demo=1" id="open-demo-link">✨ Demo Mode</a>
-    <button class="header-btn start" id="start-call-btn" type="button">▶ Start Call</button>
-    <button class="header-btn stop" id="stop-call-btn" type="button" hidden>■ Stop Call</button>
+    <select id="scenario-select" class="header-select" title="Demo scenario">
+      <option value="cardiac_arrest">cardiac arrest</option>
+      <option value="structure_fire">structure fire</option>
+    </select>
+    <button class="header-btn start" id="start-call-btn" type="button" title="Start or stop the scripted call simulation">▶ Start Call</button>
+    <button class="header-btn stop" id="stop-call-btn" type="button" hidden aria-hidden="true">■ Stop Call</button>
   </div>
 </header>
 

@@ -36,7 +36,7 @@ from agents.location_agent       import LocationAgent
 from agents.dispatch_agent       import DispatchAgent
 from agents.scribe_agent         import ScribeAgent
 from agents.supervisor_agent     import SupervisorAgent
-from data.seed_units             import init_db
+from data.seed_units             import dispatch_unit, init_db
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +127,9 @@ class NemoclawOrchestrator:
 
         # incident_id → {agents, tasks, start_time}
         self._incidents: dict[str, dict] = {}
+        # incident_id → latest dispatch.proposed payload (awaiting human approval)
+        self._dispatch_proposals: dict[str, dict] = {}
+        self._dispatch_proposal_task: asyncio.Task | None = None
         self._supervisor_task: asyncio.Task | None = None
         self._supervisor: SupervisorAgent | None = None
         self._running = False
@@ -142,6 +145,7 @@ class NemoclawOrchestrator:
         self._supervisor_task = asyncio.create_task(
             self._run_with_recovery("supervisor", self._supervisor.run)
         )
+        self._dispatch_proposal_task = asyncio.create_task(self._watch_dispatch_proposals())
         log.info("[orchestrator] ✓ startup complete — supervisor running")
 
     async def shutdown(self) -> None:
@@ -152,6 +156,8 @@ class NemoclawOrchestrator:
             await self.end_incident(inc_id)
         if self._supervisor_task:
             self._supervisor_task.cancel()
+        if self._dispatch_proposal_task:
+            self._dispatch_proposal_task.cancel()
         log.info("[orchestrator] shutdown complete")
 
     def _load_policy(self) -> None:
@@ -228,6 +234,8 @@ class NemoclawOrchestrator:
         # Give scribe time to finalize and save the report
         await asyncio.sleep(1.0)
 
+        self._dispatch_proposals.pop(incident_id, None)
+
         incident = self._incidents.pop(incident_id)
         for name, agent in incident["agents"].items():
             agent.stop()
@@ -237,14 +245,98 @@ class NemoclawOrchestrator:
         elapsed = time.time() - incident["start_time"]
         log.info("[orchestrator] incident %s closed after %.1fs", incident_id, elapsed)
 
-    async def feed_audio_text(self, incident_id: str, text: str) -> None:
+    async def _watch_dispatch_proposals(self) -> None:
+        """Keep in-memory copy of dispatch.proposed events for approve/deny API."""
+        q = self.bus.subscribe("dispatch.proposed")
+        while self._running:
+            try:
+                data = await asyncio.wait_for(q.get(), timeout=1.0)
+                iid = data.get("incident_id")
+                if iid:
+                    self._dispatch_proposals[iid] = data
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
+
+    def get_dispatch_proposal(
+        self, incident_id: str, proposal_id: str | None = None
+    ) -> dict | None:
+        proposal = self._dispatch_proposals.get(incident_id)
+        if proposal is None:
+            return None
+        if proposal_id and proposal.get("proposal_id") != proposal_id:
+            return None
+        return proposal
+
+    def clear_dispatch_proposal(self, incident_id: str) -> None:
+        self._dispatch_proposals.pop(incident_id, None)
+
+    async def approve_dispatch(
+        self, incident_id: str, proposal_id: str | None = None
+    ) -> dict:
+        """Execute DB dispatch for a pending proposal and publish dispatch.confirmed."""
+        proposal = self.get_dispatch_proposal(incident_id, proposal_id)
+        if not proposal:
+            raise ValueError(f"No pending dispatch proposal for {incident_id}")
+
+        lat = proposal["incident"]["lat"]
+        lng = proposal["incident"]["lng"]
+        dispatched: list[dict] = []
+        for unit in proposal.get("proposed_units", []):
+            result = await dispatch_unit(
+                unit["unit_id"], incident_id, lat, lng
+            )
+            if result.get("unit_id") and not result.get("error"):
+                dispatched.append(result)
+
+        if not dispatched:
+            raise ValueError("No units could be dispatched (unavailable or already assigned)")
+
+        self.clear_dispatch_proposal(incident_id)
+        confirmed = {
+            "incident_id": incident_id,
+            "proposal_id": proposal.get("proposal_id"),
+            "incident":    proposal["incident"],
+            "units":       dispatched,
+            "timestamp":   time.time(),
+        }
+        await self.bus.publish("dispatch.confirmed", confirmed)
+        log.info(
+            "[orchestrator] dispatch approved for %s — %d unit(s) EN_ROUTE",
+            incident_id, len(dispatched),
+        )
+        return confirmed
+
+    async def deny_dispatch(
+        self, incident_id: str, proposal_id: str | None = None
+    ) -> None:
+        """Reject a pending proposal without updating unit status."""
+        proposal = self.get_dispatch_proposal(incident_id, proposal_id)
+        if not proposal:
+            raise ValueError(f"No pending dispatch proposal for {incident_id}")
+
+        self.clear_dispatch_proposal(incident_id)
+        await self.bus.publish("dispatch.denied", {
+            "incident_id":    incident_id,
+            "proposal_id":    proposal.get("proposal_id"),
+            "proposed_units": proposal.get("proposed_units", []),
+            "timestamp":      time.time(),
+        })
+        log.info("[orchestrator] dispatch denied for %s — units not sent", incident_id)
+
+    async def feed_audio_text(
+        self, incident_id: str, text: str, speaker: str = "caller"
+    ) -> None:
         """
         Feed a raw text chunk into the pipeline for a given incident.
         Called by call_simulator or a real ASR pipeline.
         """
+        sp = speaker if speaker in ("caller", "dispatch") else "caller"
         await self.bus.publish("raw_audio.text", {
             "incident_id": incident_id,
             "text":        text,
+            "speaker":     sp,
             "timestamp":   time.time(),
         })
 

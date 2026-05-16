@@ -13,6 +13,10 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
+      '/tts': {
+        target: backend,
+        changeOrigin: true,
+      },
       '/ws': {
         target: backend.replace(/^http/, 'ws'),
         ws: true,

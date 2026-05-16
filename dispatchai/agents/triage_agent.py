@@ -48,6 +48,8 @@ No preamble, no explanation, no markdown.
 
 # Minimum confidence to dispatch without supervisor escalation
 MIN_CONFIDENCE = 0.60
+# Stop re-running triage once confidence reaches this level
+TRIAGE_STOP_CONFIDENCE = float(os.getenv("TRIAGE_STOP_CONFIDENCE", "0.95"))
 TRIAGE_MIN_INTERVAL_SECONDS = float(os.getenv("TRIAGE_MIN_INTERVAL_SECONDS", "1.0"))
 
 
@@ -140,6 +142,7 @@ class TriageAgent:
         self._transcript_history: list[str] = []
         self._last_triage: dict | None = None
         self._last_inference_at = 0.0
+        self._triage_locked = False
         self._running = False
 
     async def run(self) -> None:
@@ -163,6 +166,10 @@ class TriageAgent:
                 except Exception:
                     chunk_text = str(chunk_text)
             self._transcript_history.append(chunk_text)
+
+            if self._triage_locked:
+                continue
+
             now = time.time()
             if (now - self._last_inference_at) < TRIAGE_MIN_INTERVAL_SECONDS:
                 continue
@@ -170,6 +177,7 @@ class TriageAgent:
             result = await self._classify()
             if result:
                 self._last_triage = result
+                conf = float(result.get("confidence", 0) or 0)
                 await self.bus.publish("triage.update", {
                     "incident_id": self.incident_id,
                     "timestamp":   time.time(),
@@ -177,13 +185,19 @@ class TriageAgent:
                 })
                 log.info(
                     "[triage] %s → %s [conf=%.2f]",
-                    result.get("emergency_type"), result.get("sub_type"), result.get("confidence", 0),
+                    result.get("emergency_type"), result.get("sub_type"), conf,
                 )
-                if result.get("confidence", 1.0) < MIN_CONFIDENCE:
+                if conf >= TRIAGE_STOP_CONFIDENCE:
+                    self._triage_locked = True
+                    log.info(
+                        "[triage] locked at conf=%.2f (>= %.2f) — skipping further triage runs",
+                        conf, TRIAGE_STOP_CONFIDENCE,
+                    )
+                elif conf < MIN_CONFIDENCE:
                     await self.bus.publish("supervisor.alert", {
                         "incident_id": self.incident_id,
                         "trigger": "low_triage_confidence",
-                        "confidence": result["confidence"],
+                        "confidence": conf,
                         "triage": result,
                     })
 

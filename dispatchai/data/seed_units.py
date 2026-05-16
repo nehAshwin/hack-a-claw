@@ -147,6 +147,38 @@ async def get_available_units(
     return units[:max_results]
 
 
+async def propose_dispatch_unit(
+    unit_id: str,
+    incident_id: str,
+    incident_lat: float,
+    incident_lng: float,
+) -> dict:
+    """Validate unit availability; return proposal metadata without marking EN_ROUTE."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM units WHERE unit_id = ? AND status = 'AVAILABLE'",
+            (unit_id,),
+        )
+        row = await cursor.fetchone()
+
+    if row is None:
+        return {"error": f"Unit {unit_id} not found or already dispatched"}
+
+    dist_km = _haversine_km(incident_lat, incident_lng, row["lat"], row["lng"])
+    return {
+        "unit_id":     unit_id,
+        "callsign":    row["callsign"],
+        "unit_type":   row["unit_type"],
+        "from_lat":    row["lat"],
+        "from_lng":    row["lng"],
+        "incident_id": incident_id,
+        "eta_seconds": int(dist_km / 50 * 3600),
+        "distance_km": round(dist_km, 2),
+        "proposed":    True,
+    }
+
+
 async def dispatch_unit(
     unit_id: str,
     incident_id: str,

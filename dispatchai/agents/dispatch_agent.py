@@ -11,10 +11,10 @@ capability in a full ReAct (Reason → Act → Observe) loop:
   3. Super calls get_available_units() → agent executes against SQLite → returns results
   4. Super calls dispatch_unit() for each unit it wants to send → agent executes
   5. Super returns final reasoning summary
-  6. Agent publishes dispatch.confirmed
+  6. Agent publishes dispatch.proposed (human must approve before units go EN_ROUTE)
 
 Subscribes to:  triage.update + (location.confirmed or location.updated) (waits for BOTH)
-Publishes to:   dispatch.confirmed
+Publishes to:   dispatch.proposed
                 supervisor.alert (if competing critical incidents or no units available)
 """
 
@@ -27,7 +27,7 @@ import time
 import uuid
 
 from nim.nim_client import nim_complete, STUB_MODE
-from data.seed_units import get_available_units, dispatch_unit
+from data.seed_units import get_available_units, propose_dispatch_unit
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ DISPATCH_TOOLS = [
         "type": "function",
         "function": {
             "name": "dispatch_unit",
-            "description": "Dispatches a specific unit to the incident. Marks it EN_ROUTE in the database.",
+            "description": "Proposes dispatching a specific unit (requires dispatcher approval before EN_ROUTE).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -90,10 +90,10 @@ DISPATCH_TOOLS = [
     },
 ]
 
-# Tool executor map
+# Tool executor map — dispatch_unit only stages proposals, never writes DB
 _TOOL_EXECUTORS = {
     "get_available_units": get_available_units,
-    "dispatch_unit":       dispatch_unit,
+    "dispatch_unit":       propose_dispatch_unit,
 }
 
 
@@ -188,22 +188,14 @@ class DispatchAgent:
             return
 
         log.info("[dispatch] both triage + location ready — starting ReAct loop")
-        dispatched_units = await self._react_loop(triage, location)
+        proposed_units = await self._react_loop(triage, location)
 
-        if not dispatched_units:
-            log.warning("[dispatch] LLM dispatched no units — using rule-based fallback")
-            dispatched_units = await self._fallback_dispatch(triage, location)
+        if not proposed_units:
+            log.warning("[dispatch] LLM proposed no units — using rule-based fallback")
+            proposed_units = await self._fallback_dispatch(triage, location)
 
-        # Demo UX guarantee: try to show at least two moving units in the dashboard.
-        if len(dispatched_units) < 2:
-            dispatched_units = await self._ensure_min_demo_units(
-                dispatched_units=dispatched_units,
-                location=location,
-                min_units=2,
-            )
-
-        if not dispatched_units:
-            log.error("[dispatch] no units dispatched — escalating to supervisor")
+        if not proposed_units:
+            log.error("[dispatch] no units proposed — escalating to supervisor")
             await self.bus.publish("supervisor.alert", {
                 "incident_id":          self.incident_id,
                 "trigger":              "no_units_available",
@@ -213,8 +205,10 @@ class DispatchAgent:
             })
             return
 
+        proposal_id = f"DSP-{self.incident_id}-{int(time.time())}"
         event = {
-            "incident_id": self.incident_id,
+            "incident_id":   self.incident_id,
+            "proposal_id":   proposal_id,
             "incident": {
                 "lat":      location["lat"],
                 "lng":      location["lng"],
@@ -223,48 +217,15 @@ class DispatchAgent:
                 "sub_type": triage["sub_type"],
                 "severity": triage["severity"],
             },
-            "units":     dispatched_units,
-            "timestamp": time.time(),
+            "proposed_units":          proposed_units,
+            "requires_human_decision": True,
+            "timestamp":               time.time(),
         }
-        await self.bus.publish("dispatch.confirmed", event)
-        log.info("[dispatch] ✓ confirmed: %d units dispatched to %s", len(dispatched_units), location["resolved_address"])
-
-    async def _ensure_min_demo_units(
-        self,
-        dispatched_units: list[dict],
-        location: dict,
-        min_units: int,
-    ) -> list[dict]:
-        """Best-effort top-up so demo dispatch has at least `min_units` units."""
-        if len(dispatched_units) >= min_units:
-            return dispatched_units
-
-        lat = location["lat"]
-        lng = location["lng"]
-        already_dispatched = {u.get("unit_id") for u in dispatched_units}
-
-        # Pull nearest available units across all types and dispatch until target is met.
-        available = await get_available_units("ALL", lat, lng, max_results=12)
-        for candidate in available:
-            unit_id = candidate.get("unit_id")
-            if not unit_id or unit_id in already_dispatched:
-                continue
-
-            result = await dispatch_unit(unit_id, self.incident_id, lat, lng)
-            if result.get("unit_id"):
-                dispatched_units.append(result)
-                already_dispatched.add(unit_id)
-                log.info("[dispatch] demo top-up dispatched %s", unit_id)
-                if len(dispatched_units) >= min_units:
-                    break
-
-        if len(dispatched_units) < min_units:
-            log.warning(
-                "[dispatch] demo top-up reached only %d/%d unit(s); availability is limited",
-                len(dispatched_units),
-                min_units,
-            )
-        return dispatched_units
+        await self.bus.publish("dispatch.proposed", event)
+        log.info(
+            "[dispatch] proposal %s: %d unit(s) awaiting approval → %s",
+            proposal_id, len(proposed_units), location["resolved_address"],
+        )
 
     async def _react_loop(self, triage: dict, location: dict) -> list[dict]:
         """
@@ -289,7 +250,7 @@ class DispatchAgent:
             },
         ]
 
-        dispatched_units: list[dict] = []
+        proposed_units: list[dict] = []
         stub_turn = 0
 
         for turn in range(8):
@@ -321,8 +282,9 @@ class DispatchAgent:
                     result = {"error": f"Unknown tool: {fn_name}"}
                 else:
                     result = await executor(**fn_args)
-                    if fn_name == "dispatch_unit" and "unit_id" in result:
-                        dispatched_units.append(result)
+                    if fn_name == "dispatch_unit" and result.get("unit_id") and not result.get("error"):
+                        if not any(u["unit_id"] == result["unit_id"] for u in proposed_units):
+                            proposed_units.append(result)
 
                 tool_results.append({
                     "tool_call_id": tc["id"],
@@ -336,10 +298,10 @@ class DispatchAgent:
             messages.append({"role": "assistant", "tool_calls": tool_calls})
             messages.extend(tool_results)
 
-        return dispatched_units
+        return proposed_units
 
     async def _fallback_dispatch(self, triage: dict, location: dict) -> list[dict]:
-        """Dispatch units by policy when local LLM returns empty / no tool calls."""
+        """Propose units by policy when local LLM returns empty / no tool calls."""
         lat = location["lat"]
         lng = location["lng"]
         etype = triage.get("emergency_type", "OTHER")
@@ -357,18 +319,18 @@ class DispatchAgent:
         else:
             plan = ["EMS"]
 
-        dispatched: list[dict] = []
+        proposed: list[dict] = []
         for unit_type in plan:
             available = await get_available_units(unit_type, lat, lng, max_results=1)
             if not available:
                 continue
             unit_id = available[0]["unit_id"]
-            result = await dispatch_unit(unit_id, self.incident_id, lat, lng)
-            if result.get("unit_id"):
-                dispatched.append(result)
-                log.info("[dispatch] fallback dispatched %s (%s)", unit_id, unit_type)
+            result = await propose_dispatch_unit(unit_id, self.incident_id, lat, lng)
+            if result.get("unit_id") and not result.get("error"):
+                proposed.append(result)
+                log.info("[dispatch] fallback proposed %s (%s)", unit_id, unit_type)
 
-        return dispatched
+        return proposed
 
     def stop(self) -> None:
         self._running = False
