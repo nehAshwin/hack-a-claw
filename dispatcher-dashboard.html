@@ -303,6 +303,38 @@
   }
   @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
 
+  /* Inline editable report values */
+  .rpt-val[contenteditable] {
+    border-radius: 3px;
+    outline: none;
+    cursor: text;
+    transition: background 0.15s, box-shadow 0.15s;
+    padding: 0 3px;
+    margin: 0 -3px;
+  }
+  .rpt-val[contenteditable]:hover {
+    background: rgba(88, 166, 255, 0.06);
+    box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.25);
+  }
+  .rpt-val[contenteditable]:focus {
+    background: rgba(88, 166, 255, 0.10);
+    box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.55);
+  }
+  .rpt-narrative-edit[contenteditable] {
+    outline: none; cursor: text;
+    border-radius: 3px;
+    transition: background 0.15s, box-shadow 0.15s;
+    padding: 2px 4px; margin: 0 -4px;
+  }
+  .rpt-narrative-edit[contenteditable]:hover {
+    background: rgba(88, 166, 255, 0.05);
+    box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.2);
+  }
+  .rpt-narrative-edit[contenteditable]:focus {
+    background: rgba(88, 166, 255, 0.08);
+    box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.45);
+  }
+
   /* ── RIGHT: Agent Feed ── */
   .right-panel {
     display: flex; flex-direction: column; overflow: hidden;
@@ -427,9 +459,6 @@
         <span>AI-Generated Incident Report</span>
         <div class="panel-header-actions">
           <span id="rpt-status" style="font-size:9px;color:var(--muted);">WAITING</span>
-          <button type="button" class="header-btn" id="edit-report-btn" onclick="toggleReportEditMode()" style="padding:2px 8px;font-size:9px;display:none;">✎ Edit</button>
-          <button type="button" class="header-btn" id="save-report-btn" onclick="saveReportEdit()" style="padding:2px 8px;font-size:9px;display:none;border-color:var(--success);color:var(--success);">✓ Save</button>
-          <button type="button" class="header-btn" id="cancel-report-btn" onclick="cancelReportEdit()" style="padding:2px 8px;font-size:9px;display:none;border-color:var(--danger);color:var(--danger);">✗ Cancel</button>
           <button type="button" class="panel-toggle" aria-expanded="true" aria-controls="report-panel-body" title="Collapse panel" onclick="toggleCollapsiblePanel('report-panel')">▾</button>
         </div>
       </div>
