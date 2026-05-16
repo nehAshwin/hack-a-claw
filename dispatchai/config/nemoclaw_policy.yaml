@@ -1,0 +1,82 @@
+# DispatchAI — NemoClaw Policy Configuration
+# Loaded by nemoclaw_orchestrator.py at startup.
+# This file is shown to hackathon judges as proof of NemoClaw guardrail integration.
+
+privacy:
+  # Hard block: no call audio, PII, or incident data leaves the GX10
+  allow_external_requests: false
+  pii_fields:
+    - caller_name
+    - phone_number
+    - date_of_birth
+    - social_security_number
+  pii_handling: redact_in_logs      # PII replaced with [REDACTED] in all log output
+  audio_buffer: memory_only         # raw audio bytes never written to disk unencrypted
+  transcript_retention: session     # transcripts purged from memory when call ends
+
+agent_permissions:
+  transcription_agent:
+    can_read_audio_stream: true
+    can_write_to_disk: false
+
+  triage_agent:
+    can_read_audio_stream: false    # reads only from transcript.chunk topic
+    can_write_to_disk: false
+
+  location_agent:
+    can_read_audio_stream: false
+    can_query_local_db: true        # streets.db only
+    can_write_to_disk: false
+
+  dispatch_agent:
+    can_dispatch_autonomously: true
+    max_units_per_incident: 4
+    can_query_local_db: true        # units.db
+    can_write_to_disk: false
+    requires_human_approval_if:
+      - units_available == 0
+      - severity == CRITICAL and confidence < 0.75
+      - competing_critical_incidents == true
+
+  scribe_agent:
+    can_write_to_disk: true
+    output_path: ./incidents/       # incident JSON reports only
+    can_read_audio_stream: false
+
+  supervisor_agent:
+    can_read_all_topics: true
+    can_publish_alerts: true
+    can_override_dispatch: false    # supervisor flags for human, never auto-overrides
+    can_write_to_disk: false
+
+  all_agents:
+    can_call_external_apis: false   # hard block enforced by OpenShell network namespace
+    can_spawn_subprocesses: false
+    can_access_filesystem_outside_workdir: false
+
+guardrails:
+  max_concurrent_incidents: 10
+  escalate_to_human_after_seconds: 60
+  min_dispatch_confidence: 0.70
+  location_confirmation_timeout_seconds: 45
+  silent_call_escalation_seconds: 10
+  max_nim_retries: 3
+  nim_timeout_seconds: 30
+
+models:
+  transcription: nemotron-3-nano-30b-a3b
+  triage:        nemotron-3-nano-30b-a3b
+  location:      nemotron-3-nano-30b-a3b
+  dispatch:      nemotron-3-super-120b-a12b
+  scribe:        nemotron-3-nano-30b-a3b
+  supervisor:    nemotron-3-super-120b-a12b
+
+nim_endpoints:
+  nano:  http://localhost:8081/v1
+  super: http://localhost:8082/v1
+
+logging:
+  level: INFO
+  redact_pii: true
+  log_inter_agent_messages: true   # shown in demo to judges
+  log_file: ./logs/dispatchai.log

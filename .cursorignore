@@ -1,0 +1,5 @@
+# Secrets — Cursor should never index or read these
+.env
+.env.*
+dispatchai/.env
+dispatchai/.env.*
