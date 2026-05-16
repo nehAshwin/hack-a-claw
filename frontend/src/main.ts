@@ -67,11 +67,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   const params = new URLSearchParams(window.location.search);
   const demoFromPath = window.location.pathname.startsWith('/demo');
   const demoFromQuery = params.get('demo') === '1';
-  if (demoFromPath || demoFromQuery) {
+  const classicFromQuery = params.get('classic') === '1';
+  const useDemoHome = !classicFromQuery;
+  if (demoFromPath || demoFromQuery || useDemoHome) {
     document.body.classList.add('demo-mode');
   }
 
-  setActiveView(demoFromPath || demoFromQuery ? 'dashboard' : 'landing');
+  setActiveView(useDemoHome ? 'dashboard' : 'landing');
   initViewTransitions();
 
   initDashboard();

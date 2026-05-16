@@ -32,6 +32,8 @@ let unitsTargetCount = 0;
 let active = false;
 let progress = 0;
 let lastFrameTs = 0;
+let arrivalAnnounced = false;
+let arrivalBannerUntil = 0;
 let camX = 0;
 let camZ = 0;
 let camZoom = 0.5;
@@ -51,6 +53,19 @@ let uptimeTimer: number | null = null;
 let missionCycleTimer: number | null = null;
 let logFeedTimer: number | null = null;
 let missionStep = 0;
+
+/** Last destination we've fully applied to the scene (prevents duplicate async completions from snapping units back). */
+let settledDestinationNorm = "";
+/** Incremented on each new destination request and on viz reset so stale awaits never re-apply. */
+let destinationLockSeq = 0;
+
+function normalizeDispatchAddress(address: string): string {
+  return address.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function isOperatorDashboard(): boolean {
+  return !document.body.classList.contains("demo-mode");
+}
 
 function getCache(key: string, maxAgeMs: number): unknown {
   try {
@@ -804,6 +819,30 @@ function drawUnits(ctx: CanvasRenderingContext2D, width: number, height: number)
   }
 }
 
+function drawArrivalBanner(ctx: CanvasRenderingContext2D, width: number): void {
+  if (!isOperatorDashboard()) return;
+  const now = performance.now();
+  if (now >= arrivalBannerUntil) return;
+  const life = Math.max(0, arrivalBannerUntil - now);
+  const alpha = clamp(life / 1400, 0, 1);
+  const pulse = 1 + Math.sin(now / 140) * 0.04;
+  const text = "UNITS ARRIVED ON SCENE";
+  ctx.save();
+  ctx.translate(width * 0.5, 54);
+  ctx.scale(pulse, pulse);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = '700 16px "JetBrains Mono", monospace';
+  ctx.shadowColor = `rgba(77, 217, 192, ${0.6 * alpha})`;
+  ctx.shadowBlur = 20;
+  ctx.fillStyle = `rgba(77, 217, 192, ${0.95 * alpha})`;
+  ctx.fillText(text, 0, 0);
+  ctx.strokeStyle = `rgba(77, 217, 192, ${0.42 * alpha})`;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-206, -18, 412, 36);
+  ctx.restore();
+}
+
 function leadUnitPoint(): Point {
   if (!units.length || !unitRoutes.length) return { ...destination };
   const t = clamp(progress, 0, 1);
@@ -853,6 +892,7 @@ function draw(): void {
   drawRoutes(ctx, cssWidth, cssHeight);
   drawDestination(ctx, cssWidth, cssHeight);
   drawUnits(ctx, cssWidth, cssHeight);
+  drawArrivalBanner(ctx, cssWidth);
 }
 
 function animate(ts: number): void {
@@ -862,6 +902,18 @@ function animate(ts: number): void {
 
   if (active) {
     progress = clamp(progress + dt * 0.14, 0, 1);
+    if (!arrivalAnnounced && progress >= 0.995) {
+      arrivalAnnounced = true;
+      arrivalBannerUntil = performance.now() + 3200;
+      if (isOperatorDashboard()) {
+        setStatus("Units arrived on scene");
+        setDemoPhase("ON SCENE");
+        setDemoDecision("Units arrived on scene");
+        setDemoNarration("Responders reached destination. Incident handoff in progress.");
+        appendMissionLog("Arrival confirmed at destination.");
+        window.dispatchEvent(new CustomEvent("dispatch-viz-arrival"));
+      }
+    }
   }
   updateCamera(dt);
   draw();
@@ -1071,6 +1123,19 @@ function startDemoMissionCycle(): void {
   }, 5000);
 }
 
+function setStaticHomeScene(): void {
+  const choice = { addr: "200 Market St, San Francisco, CA", units: 3 };
+  setDemoIncident("INC-DEMO");
+  setDemoPhase("EN ROUTE");
+  setDemoDecision("Dispatching autonomous units");
+  setDemoNarration("Autonomous dispatch in progress. Tracking live vehicle movement.");
+  setDemoPolicyState("pass", "NemoClaw: policy pass");
+  setDispatchUnits(choice.units);
+  void setDispatchDestination(choice.addr);
+  setDispatchTracking(true);
+  appendMissionLog("Home scene pinned to Market Street response.");
+}
+
 function setDemoText(el: HTMLElement | null, text: string): void {
   if (el) el.textContent = text;
 }
@@ -1138,6 +1203,8 @@ export function initDispatchViz(): void {
   demoMetricCards = Array.from(document.querySelectorAll(".demo-metric-card")) as HTMLElement[];
 
   if (!canvas) return;
+  destinationLockSeq += 1;
+  settledDestinationNorm = "";
   setStatus("Awaiting dispatched destination");
   if (addressEl) addressEl.textContent = "Address: —";
   if (unitsEl) unitsEl.textContent = "Units: 0";
@@ -1154,7 +1221,7 @@ export function initDispatchViz(): void {
   startAmbientLogs();
   appendMissionLog("Visualization core online.");
   appendMissionLog("Waiting for mission start.");
-  startDemoMissionCycle();
+  setStaticHomeScene();
 
   units = buildUnitStarts(2);
   computeRoutes();
@@ -1172,10 +1239,14 @@ export function initDispatchViz(): void {
 }
 
 export function resetDispatchViz(): void {
+  destinationLockSeq += 1;
+  settledDestinationNorm = "";
   stopVisualTimers();
   missionStep = 0;
   active = false;
   progress = 0;
+  arrivalAnnounced = false;
+  arrivalBannerUntil = 0;
   unitsTargetCount = 0;
   units = buildUnitStarts(2);
   computeRoutes();
@@ -1198,15 +1269,24 @@ export function resetDispatchViz(): void {
   if (demoLogEl) demoLogEl.innerHTML = '<div class="demo-log-empty">[00:00] Awaiting mission telemetry…</div>';
   startSignalTicker();
   startAmbientLogs();
-  startDemoMissionCycle();
+  setStaticHomeScene();
 }
 
 export function setDispatchUnits(count: number): void {
-  unitsTargetCount = clamp(Number(count) || 0, 0, 8);
+  const nextCount = clamp(Number(count) || 0, 0, 8);
+  const countChanged = nextCount !== unitsTargetCount;
+  unitsTargetCount = nextCount;
+  if (!countChanged) {
+    if (unitsEl) unitsEl.textContent = `Units: ${unitsTargetCount}`;
+    setDemoUnits(String(unitsTargetCount));
+    return;
+  }
   units = buildUnitStarts(Math.max(1, unitsTargetCount || 1));
   computeRoutes();
   updateSceneBounds();
   progress = 0;
+  arrivalAnnounced = false;
+  arrivalBannerUntil = 0;
   if (unitsEl) unitsEl.textContent = `Units: ${unitsTargetCount}`;
   setDemoUnits(String(unitsTargetCount));
   if (unitsTargetCount > 0) {
@@ -1227,18 +1307,41 @@ export function setDispatchTracking(on: boolean): void {
 export async function setDispatchDestination(address: string): Promise<void> {
   const clean = (address || "").trim();
   if (!clean) return;
+  const norm = normalizeDispatchAddress(clean);
+
   if (addressEl) addressEl.textContent = `Address: ${clean}`;
   setDemoDestination(clean);
+
+  if (norm && norm === settledDestinationNorm) {
+    setStatus(active ? "Units en route" : "Destination locked");
+    if (active) {
+      setDemoNarration("Autonomous dispatch in progress. Tracking live vehicle movement.");
+    }
+    return;
+  }
+
+  destinationLockSeq += 1;
+  const mySeq = destinationLockSeq;
+
   setStatus("Resolving destination");
   setDemoNarration(`Geocoding destination: ${clean}`);
   appendMissionLog(`Destination received: ${clean}`);
 
   const geo = await geocodeAddress(clean);
+  if (mySeq !== destinationLockSeq) return;
+
   if (!geo) {
     setStatus("Address text received (geocode unavailable)");
     setDemoDecision("Destination received");
     progress = 0;
+    arrivalAnnounced = false;
+    arrivalBannerUntil = 0;
     appendMissionLog("Geocode unavailable. Using textual destination.");
+    return;
+  }
+
+  if (norm && norm === settledDestinationNorm) {
+    setStatus(active ? "Units en route" : "Destination locked");
     return;
   }
 
@@ -1251,8 +1354,18 @@ export async function setDispatchDestination(address: string): Promise<void> {
   updateSceneBounds();
   units = buildUnitStarts(Math.max(1, unitsTargetCount || 2));
   await loadOsmScene(center.lat, center.lng);
+  if (mySeq !== destinationLockSeq) return;
+
+  if (norm && norm === settledDestinationNorm) {
+    setStatus(active ? "Units en route" : "Destination locked");
+    return;
+  }
+
   computeRoutes();
   progress = 0;
+  arrivalAnnounced = false;
+  arrivalBannerUntil = 0;
+  settledDestinationNorm = norm;
   setStatus(routeCacheHit ? "Destination locked (route cache hit)" : "Destination locked (fresh route plan)");
   setDemoDecision("Destination locked");
   setDemoNarration(`Routing units to ${clean}.`);

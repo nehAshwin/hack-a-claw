@@ -30,6 +30,7 @@
     display: flex; align-items: center; justify-content: space-between;
     padding: 0 24px; border-bottom: 1px solid var(--border);
     background: var(--surface); height: 48px; flex-shrink: 0;
+    position: relative;
   }
   .header-left { display: flex; align-items: center; gap: 16px; }
   header h1 { font-size: 14px; font-weight: 700; letter-spacing: .4px; }
@@ -84,6 +85,54 @@
     font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 6px;
     border: 1px solid var(--border); color: var(--text); background: var(--bg);
     cursor: pointer; max-width: 140px;
+  }
+  .project-home-title {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    font-family: 'Chakra Petch', sans-serif;
+    letter-spacing: 0.2em;
+    font-size: 15px;
+    font-weight: 700;
+    color: #d8f5ef;
+    pointer-events: none;
+    text-shadow: 0 0 10px rgba(77, 217, 192, 0.35);
+    animation: project-title-pulse 2.4s ease-in-out infinite;
+  }
+  @keyframes project-title-pulse {
+    0%, 100% { opacity: 0.66; text-shadow: 0 0 8px rgba(77, 217, 192, 0.24); }
+    50% { opacity: 1; text-shadow: 0 0 18px rgba(77, 217, 192, 0.62); }
+  }
+  .home-project-title-wrap {
+    position: absolute;
+    left: 50%;
+    top: 10px;
+    transform: translateX(-50%);
+    z-index: 6;
+    pointer-events: none;
+    text-align: center;
+    display: none;
+  }
+  .home-project-title {
+    font-family: 'Chakra Petch', sans-serif;
+    letter-spacing: 0.28em;
+    font-size: clamp(30px, 4vw, 52px);
+    font-weight: 700;
+    color: #d8f5ef;
+    text-shadow: 0 0 16px rgba(77, 217, 192, 0.44);
+    animation: project-title-pulse 2.4s ease-in-out infinite;
+  }
+  .home-project-subtitle {
+    margin-top: 2px;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+    color: #9dc0d6;
+    text-shadow: 0 0 8px rgba(77, 217, 192, 0.2);
+    animation: project-title-pulse 2.8s ease-in-out infinite;
+  }
+  body.demo-mode .home-project-title-wrap {
+    display: block;
   }
 
   /* ── Stats bar ── */

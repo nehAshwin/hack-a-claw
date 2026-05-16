@@ -31,12 +31,17 @@
   </section>
 
   <section id="view-dashboard" class="app-view">
+<div class="home-project-title-wrap" aria-label="Project title">
+  <div class="home-project-title">DISPATCH</div>
+  <div class="home-project-subtitle">NemoClaw-governed edge reasoning on ASUS Spark</div>
+</div>
 <!-- ── HEADER ─────────────────────────────────────────────── -->
 <header>
   <div class="header-left">
     <h1><span>DispatchAI</span></h1>
     <div class="call-duration inactive" id="call-duration">00:00</div>
   </div>
+  <div class="project-home-title" aria-label="Project title">DISPATCH</div>
   <div class="header-right">
     <span id="conn-status" class="conn-status disconnected" title="Backend WebSocket">● OFFLINE</span>
     <button class="header-btn" id="open-3d-view-btn" type="button">◉ 3D View</button>
@@ -132,36 +137,10 @@
         <canvas id="dispatch-viz-canvas" aria-label="Dispatch visualization canvas"></canvas>
         <div class="demo-overlay">
           <div class="demo-overlay-top">
-            <div>
-              <div class="demo-brand">DispatchAI Autonomous Mission</div>
-              <div class="demo-subtitle">NemoClaw-governed edge reasoning on ASUS Spark</div>
-              <div class="demo-signal-row">
-                <span id="demo-signal-strength" class="demo-signal-pill">SIGNAL 97%</span>
-                <span id="demo-uptime" class="demo-signal-pill">UPTIME 00:00</span>
-              </div>
-            </div>
             <div style="display:flex;align-items:center;gap:10px;">
               <div class="demo-policy demo-policy-pass" id="demo-policy">NemoClaw: policy pass</div>
               <button class="header-btn start" id="demo-start-call-btn" type="button">▶ Start Mission</button>
               <button class="header-btn stop" id="demo-stop-call-btn" type="button" hidden>■ End Mission</button>
-            </div>
-          </div>
-          <div class="demo-metrics">
-            <div class="demo-metric-card" data-metric="incident">
-              <div class="demo-metric-label">Incident</div>
-              <div class="demo-metric-value" id="demo-incident">STANDBY</div>
-            </div>
-            <div class="demo-metric-card" data-metric="phase">
-              <div class="demo-metric-label">Phase</div>
-              <div class="demo-metric-value" id="demo-phase">WAITING</div>
-            </div>
-            <div class="demo-metric-card" data-metric="destination">
-              <div class="demo-metric-label">Destination</div>
-              <div class="demo-metric-value" id="demo-destination">Awaiting location</div>
-            </div>
-            <div class="demo-metric-card" data-metric="units">
-              <div class="demo-metric-label">Units En Route</div>
-              <div class="demo-metric-value" id="demo-units">0</div>
             </div>
           </div>
           <div class="demo-overlay-bottom">

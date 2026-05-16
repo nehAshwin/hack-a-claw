@@ -62,6 +62,7 @@ let activeTtsSource: AudioBufferSourceNode | null = null;
 function cleanSpeechText(text: string): string {
   return text
     .replace(/\[[^\]]+\]/g, ' ')
+    .replace(/\b9[\s-]?1[\s-]?1\b/gi, 'nine one one')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -211,6 +212,7 @@ let activeIncidentId: string | null = null;
 let scenarioPlaybackActive = false;
 const seenEscalations = new Set<string>();
 const seenDispatchProposals = new Set<string>();
+let lastDispatchFingerprint = '';
 let silentAlertAcknowledged = false;
 let silentAlertShownThisCall = false;
 
@@ -823,6 +825,7 @@ function resetUI() {
   activeIncidentId = null;
   seenEscalations.clear();
   seenDispatchProposals.clear();
+  lastDispatchFingerprint = '';
   silentAlertAcknowledged = false;
   silentAlertShownThisCall = false;
   Object.assign(report, {
@@ -1218,6 +1221,15 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
   if (topic === 'dispatch.confirmed') {
     setPhase('dispatch');
     const units = (data.units as Record<string, unknown>[]) || [];
+    const addr = String((data.incident as Record<string, unknown>)?.address || '');
+    const unitIds = units
+      .map((u) => String(u.callsign || u.unit_id || '?'))
+      .join(',');
+    const fingerprint = `${addr}|${unitIds}`;
+    if (fingerprint && fingerprint === lastDispatchFingerprint) {
+      return;
+    }
+    lastDispatchFingerprint = fingerprint;
     unitCount = units.length;
     setDispatchUnits(units.length);
     setDispatchTracking(units.length > 0);
@@ -1229,7 +1241,6 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
         : 'En route';
       addUnit(name, eta, 'green');
     }
-    const addr = String((data.incident as Record<string, unknown>)?.address || '');
     if (addr) void setDispatchDestination(addr);
     setDemoDecision(`Units dispatched: ${units.length}`);
     setDemoNarration(
@@ -1377,6 +1388,15 @@ export function initDashboard(): void {
     window.speechSynthesis.onvoiceschanged = refreshSpeechVoices;
   }
   initDispatchViz();
+
+  window.addEventListener('dispatch-viz-arrival', () => {
+    if (document.body.classList.contains('demo-mode')) return;
+    addEvent(
+      'dispatch',
+      '<span class="ok">Units arrived on scene</span> — responders reached the destination',
+    );
+  });
+
   const toggleCallHandler = async () => {
     try {
       await toggleCallSession();
@@ -1384,8 +1404,17 @@ export function initDashboard(): void {
       /* error surfaced in event feed */
     }
   };
+  const startMissionHandler = async () => {
+    document.body.classList.remove('demo-mode');
+    window.dispatchEvent(new Event('resize'));
+    try {
+      await toggleCallSession();
+    } catch {
+      /* error surfaced in event feed */
+    }
+  };
   document.getElementById('start-call-btn')?.addEventListener('click', toggleCallHandler);
-  document.getElementById('demo-start-call-btn')?.addEventListener('click', toggleCallHandler);
+  document.getElementById('demo-start-call-btn')?.addEventListener('click', startMissionHandler);
   document.getElementById('stop-call-btn')?.addEventListener('click', toggleCallHandler);
   document.getElementById('demo-stop-call-btn')?.addEventListener('click', toggleCallHandler);
 
