@@ -485,12 +485,10 @@ function setStats({
 function startTimer() {
   callStartTime = Date.now();
   callActive = true;
-  const dot1 = document.getElementById('rec-dot');
   const dot2 = document.getElementById('rec-dot2');
   const label = document.getElementById('rec-label');
   const dur = document.getElementById('call-duration');
-  dot1.classList.remove('off');
-  dot2.classList.remove('off');
+  if (dot2) dot2.classList.remove('off');
   label.className = 'rec-live';
   label.innerHTML = '<span class="rec-dot" id="rec-dot2"></span> LIVE';
   dur.classList.remove('inactive');
@@ -502,9 +500,11 @@ function startTimer() {
 
 function stopTimer() {
   clearInterval(durationInterval);
-  document.getElementById('rec-dot').classList.add('off');
-  document.getElementById('rec-label').className = 'rec-live off';
-  document.getElementById('rec-label').innerHTML = '<span class="rec-dot off"></span> ENDED';
+  const label = document.getElementById('rec-label');
+  if (label) {
+    label.className = 'rec-live off';
+    label.innerHTML = '<span class="rec-dot off" id="rec-dot2"></span> ENDED';
+  }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -947,7 +947,6 @@ function resetUI() {
   if (callIdBadgeReset) callIdBadgeReset.textContent = 'STANDBY';
   const prioBadgeReset = document.getElementById('priority-badge');
   if (prioBadgeReset) prioBadgeReset.className = 'priority-badge';
-  document.getElementById('rec-dot').classList.add('off');
   const recLabel = document.getElementById('rec-label');
   recLabel.className = 'rec-live off';
   recLabel.innerHTML = '<span class="rec-dot off" id="rec-dot2"></span> STANDBY';

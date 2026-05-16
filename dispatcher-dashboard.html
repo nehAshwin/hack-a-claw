@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DispatchAI — Single Call View</title>
+<title>DispatchAI</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -37,13 +37,7 @@
   }
   .header-left { display: flex; align-items: center; gap: 16px; }
   header h1 { font-size: 14px; font-weight: 700; letter-spacing: .4px; }
-  header h1 span {
-    background: linear-gradient(90deg, #58a6ff, #f85149, #d29922, #3fb950, #a371f7, #58a6ff);
-    background-size: 300% auto;
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    background-clip: text; animation: titleShift 8s linear infinite;
-  }
-  @keyframes titleShift { to { background-position: 300% center; } }
+  header h1 span { color: #fff; }
 
   .call-duration {
     font-family: monospace; font-size: 16px; font-weight: 700;
@@ -350,8 +344,7 @@
 <!-- ── HEADER ─────────────────────────────────────────────── -->
 <header>
   <div class="header-left">
-    <h1><span>DispatchAI</span> — Single Call View</h1>
-    <span class="rec-dot off" id="rec-dot"></span>
+    <h1><span>DispatchAI</span></h1>
     <div class="call-duration inactive" id="call-duration">00:00</div>
   </div>
   <div class="header-right">
