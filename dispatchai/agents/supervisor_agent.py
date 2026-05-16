@@ -108,6 +108,8 @@ class SupervisorAgent:
 
         if topic == "transcript.chunk":
             state["last_chunk_ts"] = time.time()
+            if event.get("_fallback") or event.get("_passthrough"):
+                return
             conf = event.get("confidence", 1.0)
             state["chunk_confidences"].append(conf)
             # Detect degrading audio: last 3 chunks all below 0.6

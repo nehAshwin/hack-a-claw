@@ -191,6 +191,10 @@ class DispatchAgent:
         dispatched_units = await self._react_loop(triage, location)
 
         if not dispatched_units:
+            log.warning("[dispatch] LLM dispatched no units — using rule-based fallback")
+            dispatched_units = await self._fallback_dispatch(triage, location)
+
+        if not dispatched_units:
             log.error("[dispatch] no units dispatched — escalating to supervisor")
             await self.bus.publish("supervisor.alert", {
                 "incident_id":          self.incident_id,
@@ -288,6 +292,38 @@ class DispatchAgent:
             messages.extend(tool_results)
 
         return dispatched_units
+
+    async def _fallback_dispatch(self, triage: dict, location: dict) -> list[dict]:
+        """Dispatch units by policy when local LLM returns empty / no tool calls."""
+        lat = location["lat"]
+        lng = location["lng"]
+        etype = triage.get("emergency_type", "OTHER")
+        subtype = triage.get("sub_type", "")
+        severity = triage.get("severity", "MEDIUM")
+
+        if etype == "FIRE" or subtype == "STRUCTURE_FIRE":
+            plan = ["FIRE", "FIRE", "EMS"]
+        elif etype == "MEDICAL" or subtype == "CARDIAC_ARREST":
+            plan = ["EMS", "EMS"]
+        elif etype == "CRIME":
+            plan = ["POLICE", "POLICE"]
+        elif severity == "CRITICAL":
+            plan = ["EMS", "POLICE"]
+        else:
+            plan = ["EMS"]
+
+        dispatched: list[dict] = []
+        for unit_type in plan:
+            available = await get_available_units(unit_type, lat, lng, max_results=1)
+            if not available:
+                continue
+            unit_id = available[0]["unit_id"]
+            result = await dispatch_unit(unit_id, self.incident_id, lat, lng)
+            if result.get("unit_id"):
+                dispatched.append(result)
+                log.info("[dispatch] fallback dispatched %s (%s)", unit_id, unit_type)
+
+        return dispatched
 
     def stop(self) -> None:
         self._running = False

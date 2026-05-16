@@ -39,13 +39,7 @@ import httpx
 import numpy as np
 from dotenv import load_dotenv
 
-# Support both execution styles:
-# 1) repo root:    python -m dispatchai.sim.mic_transcriber
-# 2) dispatchai/:  python -m sim.mic_transcriber
-try:
-    from dispatchai.nim.nim_client import nim_transcribe
-except ImportError:
-    from nim.nim_client import nim_transcribe
+from nim.nim_client import nim_transcribe
 
 log = logging.getLogger(__name__)
 logging.basicConfig(

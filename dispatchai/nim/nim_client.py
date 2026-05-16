@@ -196,7 +196,14 @@ async def nim_complete(
             choice = data["choices"][0]["message"]
             if choice.get("tool_calls"):
                 return choice["tool_calls"]
-            return choice.get("content", "")
+            content = (choice.get("content") or "").strip()
+            if not content and response_format and response_format.get("type") == "json_object":
+                log.warning(
+                    "NIM returned empty content for %s — local models may ignore json_object mode",
+                    agent_hint or model_tier,
+                )
+                return "{}"
+            return content
         except httpx.HTTPStatusError as e:
             # HTTP errors are usually deterministic; don't retry blindly.
             log.error("NIM HTTP error %s: %s", e.response.status_code, e.response.text)

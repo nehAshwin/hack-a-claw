@@ -59,7 +59,10 @@ class WebSocketHub:
         log.info("[ws] client connected — %d total", len(self._connections))
 
     def disconnect(self, ws: WebSocket) -> None:
-        self._connections.remove(ws)
+        try:
+            self._connections.remove(ws)
+        except ValueError:
+            pass
         log.info("[ws] client disconnected — %d remaining", len(self._connections))
 
     async def broadcast(self, message: dict) -> None:
@@ -140,6 +143,8 @@ async def ws_dispatch(ws: WebSocket):
             # Keep connection alive; clients don't send messages
             await ws.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         hub.disconnect(ws)
 
 

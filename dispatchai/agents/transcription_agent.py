@@ -22,7 +22,8 @@ import time
 from nim.nim_client import nim_complete
 
 log = logging.getLogger(__name__)
-TRANSCRIPTION_PASSTHROUGH = os.getenv("TRANSCRIPTION_PASSTHROUGH", "false").lower() == "true"
+# Default true: live mic ASR text is already usable; Ollama often returns non-JSON.
+TRANSCRIPTION_PASSTHROUGH = os.getenv("TRANSCRIPTION_PASSTHROUGH", "true").lower() == "true"
 
 TRANSCRIPTION_SYSTEM = """
 You are a 911 call transcription system.
@@ -60,11 +61,7 @@ class TranscriptionAgent:
 
         while self._running:
             try:
-<<<<<<< Updated upstream
                 raw_msg = await asyncio.wait_for(raw_q.get(), timeout=1.0)
-=======
-                raw_event = await asyncio.wait_for(raw_q.get(), timeout=1.0)
->>>>>>> Stashed changes
             except asyncio.TimeoutError:
                 # Check for silence (> 10s without input → supervisor alert)
                 if time.time() - self._last_chunk_time > 10:
@@ -75,30 +72,21 @@ class TranscriptionAgent:
                     })
                 continue
 
-<<<<<<< Updated upstream
             if isinstance(raw_msg, dict):
                 if raw_msg.get("incident_id") not in (None, "", self.incident_id):
                     continue
                 raw_text = raw_msg.get("text", "")
             else:
-                raw_text = str(raw_msg)
-
-            if not raw_text.strip():
-                continue
-=======
-            if isinstance(raw_event, dict):
-                if raw_event.get("incident_id") != self.incident_id:
-                    continue
-                raw_text = raw_event.get("text", "")
-            else:
-                raw_text = raw_event
+                raw_text = raw_msg
 
             if not isinstance(raw_text, str):
                 try:
                     raw_text = json.dumps(raw_text)
                 except Exception:
                     raw_text = str(raw_text)
->>>>>>> Stashed changes
+
+            if not raw_text.strip():
+                continue
 
             self._last_chunk_time = time.time()
             self._chunk_counter += 1
@@ -129,7 +117,15 @@ class TranscriptionAgent:
                 response_format={"type": "json_object"},
                 agent_hint="transcription",
             )
-            chunk = json.loads(result) if isinstance(result, str) else result
+            if isinstance(result, str):
+                raw = result.strip()
+                if not raw or raw == "{}":
+                    raise ValueError("empty model response")
+                chunk = json.loads(raw)
+            else:
+                chunk = result
+            if not chunk.get("text"):
+                chunk["text"] = raw_text
             chunk["chunk_id"] = self._chunk_counter
             chunk["timestamp"] = time.time()
             chunk["incident_id"] = self.incident_id
@@ -143,7 +139,7 @@ class TranscriptionAgent:
                 "chunk_id":   self._chunk_counter,
                 "timestamp":  time.time(),
                 "text":       text,
-                "confidence": 0.5,
+                "confidence": 0.88,
                 "incident_id": self.incident_id,
                 "_fallback":  True,
             }

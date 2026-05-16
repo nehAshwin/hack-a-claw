@@ -16,10 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-<<<<<<< Updated upstream
-=======
 import os
->>>>>>> Stashed changes
 import re
 import time
 
@@ -47,12 +44,8 @@ If no address or location is mentioned: {"raw_mention": null, "confidence": 0.0}
 No preamble, no explanation, no markdown.
 """
 
-<<<<<<< Updated upstream
 LOCATION_CONFIRM_THRESHOLD = 0.70
-=======
-LOCATION_CONFIRM_THRESHOLD = 0.80
 LOCATION_UPDATE_THRESHOLD = 0.55
->>>>>>> Stashed changes
 LOCATION_TIMEOUT_SECONDS   = 45
 LOCATION_MIN_INTERVAL_SECONDS = float(os.getenv("LOCATION_MIN_INTERVAL_SECONDS", "1.2"))
 
@@ -288,53 +281,29 @@ class LocationAgent:
                 except Exception:
                     chunk_text = str(chunk_text)
             self._transcript_history.append(chunk_text)
+            full_transcript = "\n".join(self._transcript_history)
+
+            # Fast path: regex/heuristic on every chunk (no LLM wait).
+            regex_hit = _regex_extract(full_transcript)
+            if regex_hit:
+                await self._try_resolve_and_publish(regex_hit)
+
             now = time.time()
             if (now - self._last_inference_at) < LOCATION_MIN_INTERVAL_SECONDS:
                 continue
             self._last_inference_at = now
             await self._extract()
 
-    async def _extract(self) -> None:
-        full_transcript = "\n".join(self._transcript_history)
-        messages = [
-            {"role": "system", "content": LOCATION_SYSTEM},
-            {"role": "user",   "content": f"911 call transcript:\n{full_transcript}"},
-        ]
-        try:
-            result = await nim_complete(
-                model_tier="nano",
-                messages=messages,
-                response_format={"type": "json_object"},
-                agent_hint="location",
-            )
-            extracted = _parse_model_json(result)
-            if not extracted:
-                log.warning("[location] model returned non-JSON payload, using heuristic fallback")
-                extracted = _heuristic_location(full_transcript)
-        except Exception as e:
-            log.error("[location] extraction error: %s", e)
-<<<<<<< Updated upstream
-            extracted = {}
-=======
-            extracted = _heuristic_location(full_transcript)
->>>>>>> Stashed changes
-
-        regex_hit = _regex_extract(full_transcript)
-        extracted = _merge_extraction(extracted, regex_hit)
-
+    async def _try_resolve_and_publish(self, extracted: dict) -> None:
+        """Resolve street DB match and publish location events if thresholds met."""
         if not extracted.get("raw_mention") and not extracted.get("street_name"):
             return
-        if extracted.get("confidence", 0) < 0.3 and not regex_hit:
+        if extracted.get("confidence", 0) < 0.3:
             return
 
-        # Fuzzy-match street name
         street_query = extracted.get("street_name") or extracted.get("raw_mention", "")
         street_match = _fuzzy_match_street(street_query)
         if not street_match:
-            log.debug(
-                "[location] no street match for %r (incident %s)",
-                street_query[:80], self.incident_id,
-            )
             return
 
         street_number = _normalize_street_number(extracted.get("street_number"))
@@ -344,14 +313,12 @@ class LocationAgent:
             street_number,
         )
         resolved_confidence = min(
-            extracted["confidence"] * street_match["match_score"],
+            extracted.get("confidence", 0.8) * street_match["match_score"],
             0.99,
         )
-        # For fallback extraction with an exact local street match, avoid
-        # under-scoring into "never confirm" territory.
-        if extracted.get("_fallback"):
-            fallback_floor = 0.86 if extracted.get("street_number") else 0.80
-            resolved_confidence = max(resolved_confidence, fallback_floor)
+        if extracted.get("_fallback") or extracted.get("street_number"):
+            floor = 0.88 if street_number else 0.80
+            resolved_confidence = max(resolved_confidence, floor)
 
         number_part = f"{street_number} " if street_number else ""
         location_event = {
@@ -372,14 +339,37 @@ class LocationAgent:
             await self.bus.publish(topic, location_event)
             log.info("[location] %s: %s (conf=%.2f)", topic, location_event["resolved_address"], resolved_confidence)
         elif resolved_confidence >= LOCATION_UPDATE_THRESHOLD:
-            # Emit a lower-confidence candidate so downstream dispatch logic can
-            # proceed when caller location is partially understood.
             await self.bus.publish("location.updated", location_event)
             log.info(
                 "[location] location.updated candidate: %s (conf=%.2f)",
                 location_event["resolved_address"],
                 resolved_confidence,
             )
+
+    async def _extract(self) -> None:
+        full_transcript = "\n".join(self._transcript_history)
+        messages = [
+            {"role": "system", "content": LOCATION_SYSTEM},
+            {"role": "user",   "content": f"911 call transcript:\n{full_transcript}"},
+        ]
+        try:
+            result = await nim_complete(
+                model_tier="nano",
+                messages=messages,
+                response_format={"type": "json_object"},
+                agent_hint="location",
+            )
+            extracted = _parse_model_json(result)
+            if not extracted:
+                log.warning("[location] model returned non-JSON payload, using heuristic fallback")
+                extracted = _heuristic_location(full_transcript)
+        except Exception as e:
+            log.error("[location] extraction error: %s", e)
+            extracted = _heuristic_location(full_transcript)
+
+        regex_hit = _regex_extract(full_transcript)
+        extracted = _merge_extraction(extracted, regex_hit)
+        await self._try_resolve_and_publish(extracted)
 
     async def _timeout_watchdog(self) -> None:
         """Alert supervisor if no location is confirmed within 45 seconds."""
