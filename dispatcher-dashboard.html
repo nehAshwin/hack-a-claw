@@ -166,13 +166,13 @@
 
   .action-card {
     border-radius: 8px; border: 1px solid var(--border);
-    background: var(--surface); overflow: hidden;
+    background: var(--surface); overflow: visible;
     animation: cardIn 0.3s ease;
   }
   @keyframes cardIn { from { opacity:0; transform: translateY(-8px); } to { opacity:1; transform: translateY(0); } }
   .action-card.pending { border-color: var(--warning); }
-  .action-card.approved { border-color: var(--success); opacity: 0.6; }
-  .action-card.denied   { border-color: var(--danger);  opacity: 0.6; }
+  .action-card.approved { border-color: var(--success); opacity: 0.8; }
+  .action-card.denied   { border-color: var(--danger);  opacity: 0.8; }
 
   .action-card-header {
     display: flex; align-items: center; gap: 8px;
@@ -180,6 +180,7 @@
   }
   .action-type-label {
     font-size: 10px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; flex: 1;
+    min-width: 0;
   }
   .action-status-badge {
     font-size: 9px; font-weight: 700; padding: 2px 8px; border-radius: 10px;
@@ -199,9 +200,19 @@
   @keyframes countdown { from { width: 100%; } to { width: 0%; } }
 
   .action-details { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
-  .ad-row { display: flex; justify-content: space-between; font-size: 11px; }
-  .ad-key { color: var(--muted); }
-  .ad-val { font-weight: 600; text-align: right; }
+  .ad-row {
+    display: grid; grid-template-columns: auto 1fr;
+    gap: 8px; font-size: 11px; align-items: baseline;
+    min-width: 0;
+  }
+  .ad-key {
+    color: var(--muted);
+    white-space: nowrap; min-width: 0;
+  }
+  .ad-val {
+    font-weight: 600; text-align: right;
+    min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+  }
   .ad-val.blue   { color: var(--intake); }
   .ad-val.red    { color: var(--danger); }
   .ad-val.green  { color: var(--success); }
@@ -211,7 +222,7 @@
     margin: 0 12px 10px; font-size: 10px; color: var(--muted);
     line-height: 1.5; padding: 6px 8px; background: var(--bg);
     border-radius: 4px; border-left: 2px solid var(--assign);
-    font-style: italic;
+    font-style: italic; white-space: pre-wrap; word-break: break-word;
   }
   .action-btns {
     display: flex; gap: 6px; padding: 8px 12px;
@@ -354,22 +365,6 @@
   .info { color: var(--intake);  }
   .purple { color: var(--assign); }
 
-  /* ── Toast ── */
-  #toast-container { position: fixed; top: 58px; right: 16px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
-  .toast {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-    padding: 10px 14px; font-size: 12px; max-width: 300px; line-height: 1.5;
-    box-shadow: 0 4px 24px rgba(0,0,0,0.5); pointer-events: auto;
-    animation: toastIn 0.3s ease, toastOut 0.4s ease 4.6s forwards;
-  }
-  .toast-title { font-weight: 700; font-size: 11px; margin-bottom: 3px; }
-  .toast.success { border-color: var(--success); }  .toast.success .toast-title { color: var(--success); }
-  .toast.warn    { border-color: var(--warning); }  .toast.warn    .toast-title { color: var(--warning); }
-  .toast.err     { border-color: var(--danger);  }  .toast.err     .toast-title { color: var(--danger);  }
-  .toast.info    { border-color: var(--intake);  }  .toast.info    .toast-title { color: var(--intake);  }
-  @keyframes toastIn  { from { opacity:0; transform: translateX(110%); } to { opacity:1; transform:translateX(0); } }
-  @keyframes toastOut { from { opacity:1; } to { opacity:0; transform: translateX(110%); } }
-
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
@@ -385,8 +380,6 @@
     <div class="call-duration inactive" id="call-duration">00:00</div>
   </div>
   <div class="header-right">
-    <span class="call-id-badge" id="call-id-badge">STANDBY</span>
-    <span class="priority-badge" id="priority-badge">P1 — CRITICAL</span>
     <button class="header-btn next" id="next-btn" onclick="restartScenario()">▶ Next Call</button>
     <button class="header-btn" id="restart-btn" onclick="restartScenario()">↺ Restart Demo</button>
   </div>
@@ -443,8 +436,6 @@
     <div class="stat-sub">current pipeline step</div>
   </div>
 </div>
-
-<div id="toast-container"></div>
 
 <!-- ── MAIN ──────────────────────────────────────────────── -->
 <div class="main">

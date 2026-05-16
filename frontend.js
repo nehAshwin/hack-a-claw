@@ -144,6 +144,19 @@ function addEvent(phase, html) {
   const empty = document.getElementById('event-empty');
   if (empty) empty.remove();
 
+  // If the most recent event is identical (same phase + same html),
+  // update its timestamp instead of inserting a duplicate.
+  const first = feed.firstElementChild;
+  if (first) {
+    const firstPhase = first.querySelector('.event-phase')?.textContent?.trim();
+    const firstDesc = first.querySelector('.event-desc')?.innerHTML?.trim();
+    if (firstPhase === phase && firstDesc === html.trim()) {
+      const ts = first.querySelector('.event-ts');
+      if (ts) ts.textContent = nowTs();
+      return;
+    }
+  }
+
   const row = document.createElement('div');
   row.className = 'event-row';
   row.innerHTML = `
@@ -513,12 +526,7 @@ function stopTimer() {
 // ═════════════════════════════════════════════════════════════════════════════
 
 function showToast(type, title, body) {
-  const c = document.getElementById('toast-container');
-  const t = document.createElement('div');
-  t.className = `toast ${type}`;
-  t.innerHTML = `<div class="toast-title">${title}</div><div>${esc(body)}</div>`;
-  c.appendChild(t);
-  setTimeout(() => t.remove(), 5100);
+  // Toast notifications disabled to reduce UI noise.
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -547,8 +555,9 @@ function runScenario() {
 
   setStats({ incident: INC });
 
-  // Update header badge
-  document.getElementById('call-id-badge').textContent = INC;
+  // Update header badge (if present)
+  const callIdBadge = document.getElementById('call-id-badge');
+  if (callIdBadge) callIdBadge.textContent = INC;
 
   // ── t=0: System online
   addEvent('system', '<span class="ok">◈ DispatchAI online</span> — monitoring 911 line');
@@ -613,8 +622,11 @@ function runScenario() {
     );
     setReportField('priority', 'P1 — IMMEDIATE RESPONSE', 'red');
     setStats({ priority: 'P1', priorityClass: 'red' });
-    document.getElementById('priority-badge').className = 'priority-badge show';
-    document.getElementById('priority-badge').textContent = 'P1 — CRITICAL';
+    const prioBadge = document.getElementById('priority-badge');
+    if (prioBadge) {
+      prioBadge.className = 'priority-badge show';
+      prioBadge.textContent = 'P1 — CRITICAL';
+    }
   });
 
   // ── t=10.5s: Ask about people inside
@@ -946,8 +958,10 @@ function resetUI() {
   // Reset header
   document.getElementById('call-duration').textContent = '00:00';
   document.getElementById('call-duration').className = 'call-duration inactive';
-  document.getElementById('call-id-badge').textContent = 'STANDBY';
-  document.getElementById('priority-badge').className = 'priority-badge';
+  const callIdBadgeReset = document.getElementById('call-id-badge');
+  if (callIdBadgeReset) callIdBadgeReset.textContent = 'STANDBY';
+  const prioBadgeReset = document.getElementById('priority-badge');
+  if (prioBadgeReset) prioBadgeReset.className = 'priority-badge';
   document.getElementById('rec-dot').classList.add('off');
   const recLabel = document.getElementById('rec-label');
   recLabel.className = 'rec-live off';
