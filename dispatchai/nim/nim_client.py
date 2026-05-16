@@ -23,10 +23,17 @@ import os
 import time
 import asyncio
 import logging
+from pathlib import Path
 
 import httpx
+from dotenv import load_dotenv
 
 log = logging.getLogger(__name__)
+
+# Load env vars from dispatchai/.env for standalone scripts.
+_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+load_dotenv(dotenv_path=_ENV_PATH, override=False)
+load_dotenv(override=False)
 
 # ── Toggle this to False once NIM containers or API key are available ─────────
 STUB_MODE: bool = os.getenv("NIM_STUB_MODE", "true").lower() != "false"
@@ -210,6 +217,94 @@ def _stub_response(agent_hint: str, turn: int) -> str | list:
     if isinstance(stub, (dict, list)):
         return json.dumps(stub)
     return str(stub)
+
+
+async def nim_transcribe(audio_bytes: bytes, sample_rate: int = 16_000) -> str:
+    """
+    Transcribe raw PCM audio bytes using NVIDIA Parakeet TDT via Riva gRPC.
+
+    Requires NVIDIA_API_KEY to be set. Falls back to empty string on error.
+
+    Args:
+        audio_bytes:  Raw 16-bit signed PCM mono audio (LINEAR_PCM).
+        sample_rate:  Sample rate in Hz (default 16000).
+
+    Returns:
+        Transcript string, or "" if transcription failed.
+    """
+    if not _NVIDIA_API_KEY:
+        log.warning("[transcribe] NVIDIA_API_KEY not set — cannot transcribe audio")
+        return ""
+
+    if STUB_MODE:
+        await asyncio.sleep(0.05)
+        return "My husband collapsed, he's not breathing. We're at 412 Laurel Street in Santa Cruz."
+
+    # NVIDIA hosted Parakeet ASR uses Riva gRPC on grpc.nvcf.nvidia.com.
+    # Defaulting to Parakeet CTC function-id from NVIDIA build docs.
+    nvcf_server = os.getenv("NIM_ASR_GRPC_SERVER", "grpc.nvcf.nvidia.com:443")
+    function_id = os.getenv("NIM_ASR_FUNCTION_ID", "1598d209-5e27-4d3c-8079-4751568b1081")
+
+    try:
+        import riva.client as riva
+    except ImportError:
+        log.error("[transcribe] nvidia-riva-client not installed. Run: pip install nvidia-riva-client")
+        return ""
+
+    try:
+        auth = riva.Auth(
+            ssl_cert=None,
+            use_ssl=True,
+            uri=nvcf_server,
+            metadata_args=[
+                ["function-id", function_id],
+                ["authorization", f"Bearer {_NVIDIA_API_KEY}"],
+            ],
+        )
+        asr = riva.ASRService(auth)
+        recognition_config = riva.RecognitionConfig(
+            encoding=riva.AudioEncoding.LINEAR_PCM,
+            language_code="en-US",
+            max_alternatives=1,
+            enable_automatic_punctuation=True,
+            verbatim_transcripts=False,
+            sample_rate_hertz=sample_rate,
+            audio_channel_count=1,
+        )
+        # NVCF-hosted Parakeet rejects offline mode for short chunks; use streaming.
+        streaming_config = riva.StreamingRecognitionConfig(
+            config=recognition_config,
+            interim_results=False,
+        )
+
+        def _stream_transcribe() -> str:
+            chunk_bytes = int(sample_rate * 2 * 0.1)  # 100ms of int16 mono PCM
+            parts: list[str] = []
+
+            def _audio_chunks():
+                for i in range(0, len(audio_bytes), chunk_bytes):
+                    yield audio_bytes[i : i + chunk_bytes]
+
+            responses = asr.streaming_response_generator(
+                audio_chunks=_audio_chunks(),
+                streaming_config=streaming_config,
+            )
+            for response in responses:
+                if not response.results:
+                    continue
+                for result in response.results:
+                    if result.alternatives:
+                        parts.append(result.alternatives[0].transcript)
+            return " ".join(parts).strip()
+
+        loop = asyncio.get_event_loop()
+        transcript = await loop.run_in_executor(None, _stream_transcribe)
+        log.debug("[transcribe] gRPC streaming ASR: %s", transcript[:80])
+        return transcript
+
+    except Exception as e:
+        log.error("[transcribe] gRPC ASR error: %s", e)
+        return ""
 
 
 async def health_check(model_tier: str) -> bool:
