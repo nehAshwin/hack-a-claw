@@ -85,6 +85,7 @@ class SupervisorAgent:
             "last_chunk_ts": time.time(),
             "chunk_confidences": [],
             "last_silent_escalation_ts": 0.0,
+            "location_unresolved_escalated": False,
         })
         self._running = False
 
@@ -140,6 +141,7 @@ class SupervisorAgent:
 
         elif topic in ("location.confirmed", "location.updated"):
             state["location"] = event
+            state["location_unresolved_escalated"] = False
 
         elif topic == "dispatch.confirmed":
             state["dispatched"] = True
@@ -156,6 +158,9 @@ class SupervisorAgent:
                     "requires_human_decision": True,
                 }, event)
             elif trigger == "location_unresolved":
+                if state.get("location_unresolved_escalated"):
+                    return
+                state["location_unresolved_escalated"] = True
                 await self._escalate(inc_id, {
                     "trigger":   "location_unresolved",
                     "severity":  "WARNING",

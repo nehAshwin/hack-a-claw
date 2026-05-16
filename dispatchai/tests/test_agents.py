@@ -154,13 +154,13 @@ async def test_location_agent_resolves_address():
 
 # ── Dispatch Agent (tool loop) ────────────────────────────────────────────────
 
-async def test_dispatch_agent_confirms_dispatch(seeded_db):
-    """DispatchAgent should execute the ReAct loop and emit dispatch.confirmed."""
+async def test_dispatch_agent_proposes_dispatch(seeded_db):
+    """DispatchAgent should propose units without dispatch.confirmed until approved."""
     bus = EventBus()
     inc_id = "INC-TEST-004"
     policy = {"guardrails": {"min_dispatch_confidence": 0.70}}
     agent = DispatchAgent(bus, inc_id, policy)
-    dispatch_q = bus.subscribe("dispatch.confirmed")
+    dispatch_q = bus.subscribe("dispatch.proposed")
 
     # Start the agent first, yield so it can subscribe, then publish
     task = asyncio.create_task(agent.run())
@@ -187,7 +187,9 @@ async def test_dispatch_agent_confirms_dispatch(seeded_db):
         event = await asyncio.wait_for(dispatch_q.get(), timeout=5.0)
         assert event["incident_id"] == inc_id
         assert "incident" in event
-        assert "units" in event
+        assert "proposed_units" in event
+        assert len(event["proposed_units"]) > 0
+        assert event["proposed_units"][0].get("proposed") is True
     finally:
         agent.stop()
         task.cancel()

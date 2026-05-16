@@ -6,6 +6,12 @@ export function getApiBase(): string {
   return 'http://localhost:8000';
 }
 
+/** Hidden default call script (override via VITE_DEFAULT_SCENARIO). */
+export function getDefaultScenario(): string {
+  const env = import.meta.env.VITE_DEFAULT_SCENARIO as string | undefined;
+  return env || 'cardiac_arrest';
+}
+
 export function getWsUrl(): string {
   const base = getApiBase();
   if (base.startsWith('/')) {

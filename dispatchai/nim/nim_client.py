@@ -342,6 +342,70 @@ async def nim_transcribe(audio_bytes: bytes, sample_rate: int = 16_000) -> str:
         return ""
 
 
+async def nim_synthesize(text: str, speaker: str = "caller") -> bytes | None:
+    """
+    Neural TTS via NVIDIA Riva (FastPitch + HiFi-GAN on NVCF or local Riva server).
+
+    Returns 16-bit LINEAR_PCM mono audio bytes, or None to fall back to browser speechSynthesis.
+
+    Env:
+      NIM_TTS_GRPC_SERVER   (default grpc.nvcf.nvidia.com:443)
+      NIM_TTS_FUNCTION_ID   (Riva TTS function on build.nvidia.com)
+      NIM_TTS_VOICE_CALLER  (e.g. English-US.Female-1)
+      NIM_TTS_VOICE_DISPATCH (e.g. English-US.Male-1)
+    """
+    if not text.strip():
+        return None
+    if STUB_MODE or not _NVIDIA_API_KEY:
+        return None
+
+    nvcf_server = os.getenv("NIM_TTS_GRPC_SERVER", "grpc.nvcf.nvidia.com:443")
+    function_id = os.getenv("NIM_TTS_FUNCTION_ID", "")
+    if not function_id:
+        log.debug("[tts] NIM_TTS_FUNCTION_ID not set — use browser voices or deploy Riva TTS")
+        return None
+
+    voice = os.getenv(
+        "NIM_TTS_VOICE_DISPATCH" if speaker == "dispatch" else "NIM_TTS_VOICE_CALLER",
+        "English-US.Male-1" if speaker == "dispatch" else "English-US.Female-1",
+    )
+    sample_rate = int(os.getenv("NIM_TTS_SAMPLE_RATE", "22050"))
+
+    try:
+        import riva.client as riva
+    except ImportError:
+        return None
+
+    try:
+        metadata_args = [
+            ["function-id", function_id],
+            ["authorization", f"Bearer {_NVIDIA_API_KEY}"],
+        ]
+        try:
+            auth = riva.Auth(uri=nvcf_server, use_ssl=True, metadata_args=metadata_args)
+        except TypeError:
+            auth = riva.Auth(nvcf_server, use_ssl=True, metadata_args=metadata_args)
+
+        tts = riva.SpeechSynthesisService(auth)
+
+        def _synth() -> bytes:
+            resp = tts.synthesize(
+                text,
+                voice_name=voice,
+                language_code="en-US",
+                sample_rate_hz=sample_rate,
+                encoding=riva.AudioEncoding.LINEAR_PCM,
+            )
+            return bytes(resp.audio) if resp and resp.audio else b""
+
+        loop = asyncio.get_event_loop()
+        audio = await loop.run_in_executor(None, _synth)
+        return audio if audio else None
+    except Exception as e:
+        log.warning("[tts] Riva synthesis failed (%s): %s", speaker, e)
+        return None
+
+
 async def health_check(model_tier: str) -> bool:
     """Ping the NIM endpoint. Returns True if reachable."""
     if STUB_MODE:

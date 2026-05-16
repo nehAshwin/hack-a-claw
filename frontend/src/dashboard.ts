@@ -1,6 +1,7 @@
 // @ts-nocheck — ported from frontend.js; live mode wired via WebSocket
-import { endCall, startCall } from './api';
-import { isBrowserMicSupported, startBrowserMic, stopBrowserMic } from './micFeed';
+import { approveDispatch, denyDispatch, endCall, startCall } from './api';
+import { getDefaultScenario } from './config';
+import { isTtsSupported, runCallScenario, stopCallPlayback } from './callSimulator';
 // ─────────────────────────────────────────────────────────────────────────────
 // DispatchAI Frontend — Single Call View
 // ─────────────────────────────────────────────────────────────────────────────
@@ -42,7 +43,10 @@ let unitCount = 0;
 
 let backendAvailable = false;
 let activeIncidentId: string | null = null;
+let scenarioPlaybackActive = false;
+let lastTriageFingerprint = '';
 const seenEscalations = new Set<string>();
+const seenDispatchProposals = new Set<string>();
 
 // Narrative typing
 let narrativeTarget = '';
@@ -397,9 +401,7 @@ function proposeAction({
       <span class="action-type-label">${esc(type)}</span>
       <span class="action-status-badge pending" id="${aid}-badge">PENDING</span>
     </div>
-    <div class="action-countdown-bar">
-      <div class="action-countdown-fill" id="${aid}-fill" style="animation-duration:${autoDelay / 1000}s;"></div>
-    </div>
+    ${autoDelay > 0 ? `<div class="action-countdown-bar"><div class="action-countdown-fill" id="${aid}-fill" style="animation-duration:${autoDelay / 1000}s;"></div></div>` : ''}
     <div class="action-details">${detailRows}</div>
     <div class="action-reason">${esc(reason)}</div>
     <div class="action-btns" id="${aid}-btns">
@@ -409,14 +411,15 @@ function proposeAction({
 
   document.getElementById('action-queue').prepend(card);
 
-  // Auto-approve after delay
-  const timer = setTimeout(() => {
-    if (document.getElementById(aid)?.classList.contains('pending')) {
-      resolveAction(aid, true, true);
-      if (onApprove) onApprove();
-    }
-  }, autoDelay);
-  actionTimers.push(timer);
+  if (autoDelay > 0) {
+    const timer = setTimeout(() => {
+      if (document.getElementById(aid)?.classList.contains('pending')) {
+        resolveAction(aid, true, true);
+        if (onApprove) onApprove();
+      }
+    }, autoDelay);
+    actionTimers.push(timer);
+  }
 
   // Store callbacks on card element
   card._onApprove = onApprove;
@@ -564,7 +567,10 @@ function resetUI() {
     (narrativeDisplay = ''),
     (narrativeTyping = false);
   activeIncidentId = null;
+  scenarioPlaybackActive = false;
+  lastTriageFingerprint = '';
   seenEscalations.clear();
+  stopCallPlayback();
   Object.assign(report, {
     incidentNum: '',
     timeReceived: '',
@@ -734,34 +740,46 @@ export function beginLiveCall(incidentId: string): void {
   document.getElementById('rpt-status').textContent = 'IN PROGRESS';
   addEvent(
     'intake',
-    `<span class="err">▶ Call started</span> — incident <span class="purple">${esc(incidentId)}</span>`,
+    '<span class="err">▶ 911 call received</span> — incoming line · AI intake initiated',
   );
-
-  if (isBrowserMicSupported()) {
-    const ok = startBrowserMic(incidentId, (msg) => {
-      addEvent('system', `<span class="warn">Mic</span> — ${esc(msg)}`);
-    });
-    if (ok) {
-      setRecLabel('mic', 'MIC ON');
-      addEvent('system', '<span class="info">Browser mic listening</span> — speak clearly');
-    }
-  } else {
-    addEvent(
-      'system',
-      '<span class="warn">No browser mic</span> — use Chrome, or run <code>mic_transcriber</code> on Mac',
-    );
-  }
 
   updateCallControlState();
 }
 
+async function startScenarioPlayback(incidentId: string): Promise<void> {
+  if (!isTtsSupported()) {
+    addEvent('system', '<span class="err">Audio playback unavailable</span> — use Chrome');
+    return;
+  }
+
+  scenarioPlaybackActive = true;
+
+  try {
+    await runCallScenario(incidentId, getDefaultScenario(), {
+      onLine: (speaker, text) => addTranscript(speaker, text),
+      onDone: () => {
+        scenarioPlaybackActive = false;
+      },
+      onError: () => {
+        scenarioPlaybackActive = false;
+        addEvent('system', '<span class="err">Call audio interrupted</span>');
+      },
+    });
+  } catch {
+    scenarioPlaybackActive = false;
+    addEvent('system', '<span class="err">Call audio interrupted</span>');
+  }
+}
+
 export function endLiveCallUI(): void {
-  stopBrowserMic();
+  stopCallPlayback();
+  scenarioPlaybackActive = false;
   stopTimer();
   setPhase('close');
-  addEvent('close', '<span class="ok">✓ Call ended</span> — report finalized');
+  addEvent('close', '<span class="ok">✓ Call closed</span> — incident logged · units on scene');
   document.getElementById('rpt-status').textContent = 'FILED';
   activeIncidentId = null;
+  seenDispatchProposals.clear();
   updateCallControlState();
 }
 
@@ -788,6 +806,7 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
   }
 
   if (topic === 'transcript.chunk') {
+    if (scenarioPlaybackActive) return;
     const text = String(data.text || '');
     if (text) addTranscript('caller', text);
     return;
@@ -797,18 +816,22 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
     setPhase('triage');
     const etype = String(data.emergency_type || '');
     const sub = String(data.sub_type || '');
-    const typeLabel = sub ? `${etype} — ${sub}` : etype;
     const sev = String(data.severity || '');
+    const conf = data.confidence != null ? Number(data.confidence) : 0;
+    const fp = `${etype}|${sub}|${sev}|${conf.toFixed(2)}`;
+    const typeLabel = sub ? `${etype} — ${sub}` : etype;
     const { label, priorityClass } = severityToPriority(sev);
     setStats({ type: typeLabel, priority: label.slice(0, 2), priorityClass });
     if (typeLabel) setReportField('type', typeLabel);
     if (sev) setReportField('priority', label, priorityClass);
-    const conf = data.confidence != null ? `${(Number(data.confidence) * 100).toFixed(0)}%` : '?';
-    addEvent(
-      'triage',
-      `<span class="warn">Triage</span> — ${esc(etype)} / ${esc(sub)} · ${esc(sev)} · conf ${conf}`,
-    );
-    addAiNote(`Triage: ${typeLabel} [${sev}]`);
+    if (fp !== lastTriageFingerprint) {
+      lastTriageFingerprint = fp;
+      const confStr = `${(conf * 100).toFixed(0)}%`;
+      addEvent(
+        'triage',
+        `<span class="warn">Triage</span> — ${esc(etype)} / ${esc(sub)} · ${esc(sev)} · conf ${confStr}`,
+      );
+    }
     return;
   }
 
@@ -821,6 +844,57 @@ export function handleBusMessage(envelope: Record<string, unknown>): void {
       setReportField('location', addr);
       addEvent('assign', `<span class="info">Location</span> — ${esc(addr)}`);
     }
+    return;
+  }
+
+  if (topic === 'dispatch.proposed') {
+    setPhase('dispatch');
+    const proposalId = String(data.proposal_id || '');
+    if (proposalId && seenDispatchProposals.has(proposalId)) return;
+    if (proposalId) seenDispatchProposals.add(proposalId);
+
+    const units = (data.proposed_units as Record<string, unknown>[]) || [];
+    const addr = String((data.incident as Record<string, unknown>)?.address || '');
+    const unitList = units
+      .map((u) => `${String(u.callsign || u.unit_id)} (${String(u.unit_type || '')})`)
+      .join(', ');
+
+    addEvent(
+      'dispatch',
+      `<span class="warn">Dispatch proposed</span> — ${units.length} unit(s) awaiting your approval`,
+    );
+
+    proposeAction({
+      type: 'DISPATCH',
+      label: `Send ${units.length} unit(s)`,
+      details: {
+        Location: { val: addr || '—' },
+        Units: { val: unitList || '—' },
+        Severity: { val: String((data.incident as Record<string, unknown>)?.severity || '—') },
+      },
+      reason: 'Approve to mark units EN_ROUTE. Deny to keep all units available.',
+      autoDelay: 0,
+      onApprove: () => {
+        if (!activeIncidentId) return;
+        approveDispatch(activeIncidentId, proposalId || null).catch((err) => {
+          addEvent(
+            'dispatch',
+            `<span class="err">Approve failed</span> — ${esc(String(err))}`,
+          );
+        });
+      },
+      onDeny: () => {
+        if (!activeIncidentId) return;
+        denyDispatch(activeIncidentId, proposalId || null).catch((err) => {
+          addEvent('dispatch', `<span class="err">Deny failed</span> — ${esc(String(err))}`);
+        });
+      },
+    });
+    return;
+  }
+
+  if (topic === 'dispatch.denied') {
+    addEvent('dispatch', '<span class="warn">Dispatch denied</span> — no units sent');
     return;
   }
 
@@ -887,6 +961,7 @@ async function startLiveSession(): Promise<void> {
   try {
     const incidentId = await startCall();
     beginLiveCall(incidentId);
+    await startScenarioPlayback(incidentId);
   } catch (err) {
     activeIncidentId = null;
     updateCallControlState();
@@ -897,6 +972,8 @@ async function startLiveSession(): Promise<void> {
 
 async function endLiveSession(): Promise<void> {
   if (!activeIncidentId) return;
+  stopCallPlayback();
+  scenarioPlaybackActive = false;
   const id = activeIncidentId;
   try {
     await endCall(id);
@@ -968,8 +1045,5 @@ export function initDashboard(): void {
   bindActionQueueClicks();
   initReportInlineEdit();
 
-  const micHint = isBrowserMicSupported()
-    ? 'click <b>Start Call</b> and allow microphone access'
-    : 'use Chrome for browser mic, or run <code>mic_transcriber</code> on Mac';
-  addEvent('system', `<span class="ok">◈ DispatchAI ready</span> — ${micHint}`);
+  addEvent('system', '<span class="ok">◈ DispatchAI online</span> — monitoring 911 line');
 }

@@ -51,9 +51,11 @@ Edit `frontend/.env` if Spark IP differs:
 VITE_DISPATCH_API_URL=http://100.106.71.59:8000
 ```
 
-Open http://localhost:5173 → **● LIVE** → **Start Call** → allow **microphone** → speak.
+Open http://localhost:5173 → **● LIVE** → pick a **scenario** → **Start Call**.
 
-**Stop Call** ends the incident and stops the mic.
+**Start Call** plays the live call (caller and dispatcher audio) and drives the AI pipeline on Spark. The UI presents it as a real 911 call.
+
+**Stop Call** ends the incident.
 
 ---
 
@@ -76,6 +78,18 @@ python -m sim.call_simulator --scenario cardiac_arrest \
 ```
 
 ---
+
+## Natural voices (optional)
+
+Browser voices sound robotic. For **NVIDIA Riva TTS** (FastPitch + HiFi-GAN), set on Spark:
+
+```env
+NIM_TTS_FUNCTION_ID=<from build.nvidia.com Riva TTS deploy>
+NIM_TTS_VOICE_CALLER=English-US.Female-1
+NIM_TTS_VOICE_DISPATCH=English-US.Male-1
+```
+
+See `dispatchai/docs/TTS.md`.
 
 ## Troubleshooting
 

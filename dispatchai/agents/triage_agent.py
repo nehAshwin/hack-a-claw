@@ -49,6 +49,8 @@ No preamble, no explanation, no markdown.
 # Minimum confidence to dispatch without supervisor escalation
 MIN_CONFIDENCE = 0.60
 TRIAGE_MIN_INTERVAL_SECONDS = float(os.getenv("TRIAGE_MIN_INTERVAL_SECONDS", "1.0"))
+# Stop re-classifying once we have a stable high-confidence diagnosis
+TRIAGE_LOCK_CONFIDENCE = float(os.getenv("TRIAGE_LOCK_CONFIDENCE", "0.88"))
 
 
 def _parse_model_json(result: str | dict) -> dict | None:
@@ -128,6 +130,14 @@ def _heuristic_triage(transcript: str) -> dict:
     }
 
 
+def _triage_same_diagnosis(a: dict, b: dict) -> bool:
+    return (
+        a.get("emergency_type") == b.get("emergency_type")
+        and a.get("sub_type") == b.get("sub_type")
+        and a.get("severity") == b.get("severity")
+    )
+
+
 class TriageAgent:
     """
     Classifies emergency on every transcript chunk.
@@ -140,6 +150,7 @@ class TriageAgent:
         self._transcript_history: list[str] = []
         self._last_triage: dict | None = None
         self._last_inference_at = 0.0
+        self._triage_locked = False
         self._running = False
 
     async def run(self) -> None:
@@ -163,29 +174,45 @@ class TriageAgent:
                 except Exception:
                     chunk_text = str(chunk_text)
             self._transcript_history.append(chunk_text)
+            if self._triage_locked:
+                continue
             now = time.time()
             if (now - self._last_inference_at) < TRIAGE_MIN_INTERVAL_SECONDS:
                 continue
             self._last_inference_at = now
             result = await self._classify()
-            if result:
-                self._last_triage = result
-                await self.bus.publish("triage.update", {
-                    "incident_id": self.incident_id,
-                    "timestamp":   time.time(),
-                    **result,
-                })
+            if not result:
+                continue
+            if self._last_triage and _triage_same_diagnosis(self._last_triage, result):
+                prev_conf = float(self._last_triage.get("confidence", 0))
+                new_conf = float(result.get("confidence", 0))
+                if new_conf < prev_conf + 0.03:
+                    continue
+            self._last_triage = result
+            if float(result.get("confidence", 0)) >= TRIAGE_LOCK_CONFIDENCE:
+                self._triage_locked = True
                 log.info(
-                    "[triage] %s → %s [conf=%.2f]",
-                    result.get("emergency_type"), result.get("sub_type"), result.get("confidence", 0),
+                    "[triage] locked diagnosis at conf=%.2f — %s / %s",
+                    result.get("confidence", 0),
+                    result.get("emergency_type"),
+                    result.get("sub_type"),
                 )
-                if result.get("confidence", 1.0) < MIN_CONFIDENCE:
-                    await self.bus.publish("supervisor.alert", {
-                        "incident_id": self.incident_id,
-                        "trigger": "low_triage_confidence",
-                        "confidence": result["confidence"],
-                        "triage": result,
-                    })
+            await self.bus.publish("triage.update", {
+                "incident_id": self.incident_id,
+                "timestamp":   time.time(),
+                **result,
+            })
+            log.info(
+                "[triage] %s → %s [conf=%.2f]",
+                result.get("emergency_type"), result.get("sub_type"), result.get("confidence", 0),
+            )
+            if result.get("confidence", 1.0) < MIN_CONFIDENCE:
+                await self.bus.publish("supervisor.alert", {
+                    "incident_id": self.incident_id,
+                    "trigger": "low_triage_confidence",
+                    "confidence": result["confidence"],
+                    "triage": result,
+                })
 
     async def _classify(self) -> dict | None:
         full_transcript = "\n".join(self._transcript_history)

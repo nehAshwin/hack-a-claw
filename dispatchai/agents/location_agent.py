@@ -216,16 +216,30 @@ def _normalize_street_number(street_number: str | None) -> str | None:
     return s.replace(":", "") or None
 
 
+def _normalize_street_query(street_name: str) -> str:
+    """Strip city/state tails so 'Laurel Street in Santa Cruz' matches DB entries."""
+    s = street_name.strip()
+    s = re.split(r"\s+in\s+|\s*,\s*", s, maxsplit=1)[0].strip()
+    return s
+
+
 def _fuzzy_match_street(street_name: str) -> dict | None:
     """Fuzzy-match a street name against the local street database."""
     if not street_name:
         return None
+    query = _normalize_street_query(street_name)
     names = [s["name"] for s in STREET_DB]
     match, score, idx = fuzz_process.extractOne(
-        street_name, names, scorer=fuzz.token_set_ratio
+        query, names, scorer=fuzz.token_set_ratio
     )
     if score >= 70:
         return {**STREET_DB[idx], "match_score": score / 100}
+    # Substring fallback: "laurel" → Laurel Street
+    q = query.lower()
+    for street in STREET_DB:
+        base = street["name"].lower().replace(" street", "").replace(" avenue", "").replace(" drive", "")
+        if base in q or q in street["name"].lower():
+            return {**street, "match_score": 0.85}
     return None
 
 
@@ -255,6 +269,7 @@ class LocationAgent:
         self._confirmed_location: dict | None = None
         self._call_start = time.time()
         self._last_inference_at = 0.0
+        self._location_timeout_fired = False
         self._running = False
 
     async def run(self) -> None:
@@ -262,7 +277,6 @@ class LocationAgent:
         q = self.bus.subscribe("transcript.chunk")
         log.info("[location] agent started for incident %s", self.incident_id)
 
-        # Timeout watchdog
         asyncio.create_task(self._timeout_watchdog())
 
         while self._running:
@@ -294,29 +308,9 @@ class LocationAgent:
             self._last_inference_at = now
             await self._extract()
 
-    async def _extract(self) -> None:
-        full_transcript = "\n".join(self._transcript_history)
-        messages = [
-            {"role": "system", "content": LOCATION_SYSTEM},
-            {"role": "user",   "content": f"911 call transcript:\n{full_transcript}"},
-        ]
-        try:
-            result = await nim_complete(
-                model_tier="nano",
-                messages=messages,
-                response_format={"type": "json_object"},
-                agent_hint="location",
-            )
-            extracted = _parse_model_json(result)
-            if not extracted:
-                log.warning("[location] model returned non-JSON payload, using heuristic fallback")
-                extracted = _heuristic_location(full_transcript)
-        except Exception as e:
-            log.error("[location] extraction error: %s", e)
-            extracted = _heuristic_location(full_transcript)
-
-        regex_hit = _regex_extract(full_transcript)
-        extracted = _merge_extraction(extracted, regex_hit)
+    async def _try_resolve_and_publish(self, extracted: dict) -> None:
+        if self._confirmed_location and extracted.get("confidence", 0) < LOCATION_UPDATE_THRESHOLD:
+            return
         if not extracted.get("raw_mention") and not extracted.get("street_name"):
             return
         if extracted.get("confidence", 0) < 0.3:
@@ -325,6 +319,7 @@ class LocationAgent:
         street_query = extracted.get("street_name") or extracted.get("raw_mention", "")
         street_match = _fuzzy_match_street(street_query)
         if not street_match:
+            log.debug("[location] no street match for %r", street_query)
             return
 
         street_number = _normalize_street_number(extracted.get("street_number"))
@@ -368,6 +363,8 @@ class LocationAgent:
             )
 
     async def _extract(self) -> None:
+        if self._confirmed_location:
+            return
         full_transcript = "\n".join(self._transcript_history)
         messages = [
             {"role": "system", "content": LOCATION_SYSTEM},
@@ -393,9 +390,14 @@ class LocationAgent:
         await self._try_resolve_and_publish(extracted)
 
     async def _timeout_watchdog(self) -> None:
-        """Alert supervisor if no location is confirmed within 45 seconds."""
+        """Alert supervisor once if no location is confirmed within 45 seconds."""
         await asyncio.sleep(LOCATION_TIMEOUT_SECONDS)
-        if self._confirmed_location is None and self._running:
+        if (
+            self._confirmed_location is None
+            and self._running
+            and not self._location_timeout_fired
+        ):
+            self._location_timeout_fired = True
             log.warning("[location] timeout — no location confirmed after %ds", LOCATION_TIMEOUT_SECONDS)
             await self.bus.publish("supervisor.alert", {
                 "incident_id": self.incident_id,
